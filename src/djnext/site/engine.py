@@ -1,0 +1,234 @@
+"""The playlist side of the website: one visitor's likes -> genre lists -> a playlist with hot cues.
+
+Nothing about a visitor is kept on the server except their public likes list. Their own choices (tracks they
+don't want, tracks they moved to another genre list, transitions that didn't work, their last few playlists)
+live in their browser and come with every request as `Choices`.
+"""
+from __future__ import annotations
+
+import random
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from ..config import Config
+from ..core import genres, picker
+from ..core.energy import assign_all
+from ..core.models import Track
+from ..core.popularity import hotness
+from ..ingest import listen, mixesdb
+from ..ingest.analyse import structure_from
+from .store import Store
+
+RECENT_KEEP = 3
+TRACK_REST = (1.5, 1.0, 0.5)
+PAIR_REST = (2.5, 1.5, 0.8)
+
+
+@dataclass
+class Choices:
+    removed: List[str] = field(default_factory=list)
+    genres: Dict[str, str] = field(default_factory=dict)  # track id -> genre id
+    blocked: List[Tuple[str, str]] = field(default_factory=list)
+    recent: Dict[str, List[List[str]]] = field(default_factory=dict)  # genre -> last playlists (ids)
+    skill: str = "beginner"
+
+    @classmethod
+    def of(cls, d: Optional[dict]) -> "Choices":
+        d = d or {}
+        return cls(removed=[str(x) for x in d.get("removed") or []][:2000],
+                   genres={str(k): v for k, v in (d.get("genres") or {}).items() if v in genres.NAMES},
+                   blocked=[(str(a), str(b)) for a, b in (d.get("blocked") or [])][:2000],
+                   recent={g: [[str(i) for i in ids][:40] for ids in (v or [])][:RECENT_KEEP]
+                           for g, v in (d.get("recent") or {}).items() if g in genres.NAMES},
+                   skill="advanced" if d.get("skill") == "advanced" else "beginner")
+
+
+@dataclass
+class Library:
+    """One profile's likes as tracks, with everything shared between requests (rebuilt when the store changes)."""
+    user: str
+    tracks: List[Track]  # analysed likes, newest first
+    counts: Dict[str, int]
+    base: picker.Evidence  # without the visitor's own "doesn't work" pairs
+    cats: Dict[str, List[List[str]]]
+    heard: Dict[str, Dict[str, float]]
+    version: int
+    built_at: float = 0.0
+
+
+class Engine:
+    def __init__(self, store: Store):
+        self.store = store
+        self._libs: Dict[str, Library] = {}
+        self._lock = threading.Lock()
+
+    # ---------- the visitor's likes ----------
+
+    REBUILD_S = 20.0  # while tracks are still being listened to, rebuild at most this often
+
+    def library(self, user: str) -> Optional[Library]:
+        key = user.lower()
+
+        def fresh(lib: Optional[Library]) -> bool:
+            return lib is not None and (lib.version == self.store.version
+                                        or time.time() - lib.built_at < self.REBUILD_S)
+        lib = self._libs.get(key)
+        if fresh(lib):
+            return lib
+        with self._lock:
+            lib = self._libs.get(key)
+            if fresh(lib):
+                return lib
+            built = self._build(key)
+            if built is not None:
+                self._libs[key] = built
+            return built
+
+    def _build(self, key: str) -> Optional[Library]:
+        s = self.store
+        with s.lock:
+            version = s.version
+            p = s.profile(key)
+            if p is None:
+                return None
+            likes = list(p.get("likes", []))
+            infos = {x["id"]: dict(s.tracks.get(x["id"]) or {}) for x in likes}
+            heard = {x["id"]: dict(s.heard.get(x["id"]) or {}) for x in likes}
+        counts = {"likes": len(likes), "analysed": 0, "protected": 0, "not_a_track": 0, "failed": 0, "waiting": 0}
+        tracks: List[Track] = []
+        for x in likes:
+            sid, h, info = x["id"], heard[x["id"]], infos[x["id"]]
+            if h.get("protected"):
+                counts["protected"] += 1
+            elif h.get("not_a_track"):
+                counts["not_a_track"] += 1
+            elif h.get("failed", 0) >= 3:
+                counts["failed"] += 1
+            elif not h.get("an"):
+                counts["waiting"] += 1
+            if not h.get("an"):
+                continue
+            an = h["an"]
+            t = Track(id=sid, title=info.get("title") or x.get("title", ""), artist=info.get("artist", ""),
+                      bpm=float(an["bpm"]), key=an.get("key"), genre=info.get("genre", ""),
+                      duration=float(info.get("duration") or an.get("duration") or 0),
+                      path=f"soundcloud:tracks:{sid}", source="soundcloud",
+                      comments=info.get("url") or x.get("url", ""))
+            t.structure = structure_from(an)
+            tracks.append(t)
+            counts["analysed"] += 1
+        assign_all(tracks)
+        with s.lock:
+            dj = mixesdb.pairs(tracks, s.dj)
+            cats = {t.id: [list(s.dj.categories.get(st, [])) for st in s.dj.tracks.get(t.id, {}).get("sets", [])]
+                    for t in tracks}
+            dj_checked = sum(1 for t in tracks if t.id in s.dj.tracks)
+        stats = {sid: i for sid, i in infos.items() if i.get("plays")}
+        hot, why = hotness(tracks, stats, dj.recent_plays)
+        ev = picker.Evidence.build(dj, (), hot, why)
+        sound = {t.id: listen.sound_of(heard[t.id]) for t in tracks}
+        ev.set_sound({k: v for k, v in sound.items() if v is not None})
+        counts["dj_checked"] = dj_checked
+        counts["dj_found"] = sum(1 for t in tracks if dj.plays.get(t.id))
+        styles = {t.id: listen.styles_of(heard[t.id]) for t in tracks}
+        return Library(key, tracks, counts, ev, cats, {k: v for k, v in styles.items() if v}, version, time.time())
+
+    # ---------- per request ----------
+
+    def view(self, lib: Library, ch: Choices):
+        """(pool, pool counts, genre verdicts, evidence with this visitor's blocked pairs)"""
+        pool, counts = picker.pool(lib.tracks, ch.removed)
+        verdicts = genres.sort_likes(pool, lib.cats, ch.genres, lib.heard)
+        ev = lib.base
+        if ch.blocked:
+            ev = picker.Evidence(**{**ev.__dict__, "blocked": set(map(tuple, ch.blocked))})
+        return pool, counts, verdicts, ev
+
+    @staticmethod
+    def genre_pool(pool: Sequence[Track], verdicts, genre: str) -> List[Track]:
+        return [t for t in pool if verdicts[t.id].genre == genre]
+
+    @staticmethod
+    def recent_penalties(ch: Choices, genre: str, hot: Dict[str, float]):
+        tracks: Dict[str, float] = {}
+        pairs: Dict[Tuple[str, str], float] = {}
+        for age, ids in enumerate((ch.recent.get(genre) or [])[:RECENT_KEEP]):
+            for tid in ids:
+                tracks[tid] = max(tracks.get(tid, 0.0), TRACK_REST[age] * (1.0 - hot.get(tid, 0.0)))
+            for a, b in zip(ids, ids[1:]):
+                pairs[(a, b)] = max(pairs.get((a, b), 0.0), PAIR_REST[age])
+        return tracks, pairs
+
+    def make(self, lib: Library, ch: Choices, genre: str, length: int, shape: str,
+             start_id: Optional[str] = None) -> Tuple[picker.Playlist, list]:
+        pool, _, verdicts, ev = self.view(lib, ch)
+        gp = self.genre_pool(pool, verdicts, genre)
+        if len(gp) < 3:
+            raise ValueError(f"Only {len(gp)} tracks in {genres.NAMES.get(genre, genre)} so far. Pick another genre.")
+        start = next((t for t in gp if t.id == start_id), None) if start_id else None
+        recent, recent_pairs = self.recent_penalties(ch, genre, ev.hot)
+        pl = picker.build(gp, ev, length=max(2, min(30, length)), start=start,
+                          shape=shape if shape in picker.SHAPES else "build", recent=recent,
+                          recent_pairs=recent_pairs, rng=random.Random())
+        return pl, verdicts
+
+    def restep(self, lib: Library, ch: Choices, ids: Sequence[str], shape: str) -> picker.Playlist:
+        _, _, _, ev = self.view(lib, ch)
+        by_id = {t.id: t for t in lib.tracks}
+        tracks = [by_id[i] for i in ids if i in by_id]
+        if not tracks:
+            raise ValueError("That playlist's tracks aren't in your likes any more. Make a new one.")
+        steps = [picker.Step(tracks[0], "opener", known=ev.dj_plays.get(tracks[0].id, 0) >= picker.KNOWN_SETS)]
+        for a, b in zip(tracks, tracks[1:]):
+            m = picker.move(a, b, ev)
+            why = m.why if picker.mixable(a, b) else "⚠ hard mix: " + m.why
+            steps.append(picker.Step(b, why, m.score, ev.dj_plays.get(b.id, 0) >= picker.KNOWN_SETS))
+        return picker.Playlist(steps, shape)
+
+    def options(self, lib: Library, ch: Choices, ids: Sequence[str], position: int, genre: str):
+        pool, _, verdicts, ev = self.view(lib, ch)
+        gp = self.genre_pool(pool, verdicts, genre)
+        by_id = {t.id: t for t in lib.tracks}
+        if not 0 < position < len(ids) or ids[position - 1] not in by_id:
+            raise ValueError("Pick a track after the first one.")
+        prev = by_id[ids[position - 1]]
+        nxt = by_id.get(ids[position + 1]) if position + 1 < len(ids) else None
+        return picker.alternatives(prev, nxt, gp, ev, set(ids))
+
+    def rebuild_from(self, lib: Library, ch: Choices, ids: Sequence[str], position: int, genre: str,
+                     shape: str) -> picker.Playlist:
+        """Keep the tracks before `position`, never play ids[position] after ids[position-1], pick the rest again.
+        (The page adds that pair to the visitor's blocked list itself.)"""
+        if not 0 < position < len(ids):
+            raise ValueError("Pick a track after the first one.")
+        ch.blocked = list(ch.blocked) + [(ids[position - 1], ids[position])]
+        pool, _, verdicts, ev = self.view(lib, ch)
+        gp = self.genre_pool(pool, verdicts, genre)
+        by_id = {t.id: t for t in lib.tracks}
+        keep = [by_id[i] for i in ids[:position] if i in by_id]
+        if not keep:
+            raise ValueError("Make a new playlist.")
+        recent, recent_pairs = self.recent_penalties(ch, genre, ev.hot)
+        rest = picker.build(gp + [t for t in keep if t not in gp], ev, length=len(ids) - len(keep) + 1,
+                            start=keep[-1], shape=shape, avoid={t.id for t in keep[:-1]}, recent=recent,
+                            recent_pairs=recent_pairs, rng=random.Random())
+        return self.restep(lib, ch, [t.id for t in keep] + [t.id for t in rest.tracks[1:]], shape)
+
+    def outside(self, lib: Library, ids: Sequence[str], position: int):
+        by_id = {t.id: t for t in lib.tracks}
+        if not 0 <= position < len(ids) or ids[position] not in by_id:
+            raise ValueError("Make a playlist first.")
+        t = by_id[ids[position]]
+        nxt = by_id.get(ids[position + 1]) if position + 1 < len(ids) else None
+        with self.store.lock:
+            found = mixesdb.outside_neighbours(t, self.store.dj, lib.tracks, nxt)
+            checked = t.id in self.store.dj.tracks
+        return found, checked
+
+    @staticmethod
+    def config(ch: Choices) -> Config:
+        cfg = Config()
+        cfg.skill = ch.skill
+        return cfg

@@ -121,10 +121,14 @@ class Ear:
         self.mel = es.TensorflowInputMusiCNN()
 
     def hear(self, audio_file: str) -> dict:
+        audio = self.es.MonoLoader(filename=audio_file, sampleRate=16000, resampleQuality=4)()
+        return self.hear_audio(audio)
+
+    def hear_audio(self, audio) -> dict:
+        """audio: mono float32 at 16 kHz."""
         import numpy as np
 
         es = self.es
-        audio = es.MonoLoader(filename=audio_file, sampleRate=16000, resampleQuality=4)()
         frames = np.array([self.mel(f) for f in es.FrameGenerator(audio, frameSize=512, hopSize=256,
                                                                   startFromZero=True)], dtype=np.float32)
         if len(frames) < 129:
@@ -153,7 +157,7 @@ def stream(sid: str, folder: str) -> str:
     import yt_dlp
 
     opts = {"quiet": True, "no_warnings": True, "noprogress": True, "format": "bestaudio/best",
-            "outtmpl": folder + "/a.%(ext)s"}
+            "outtmpl": folder + "/a.%(ext)s", "socket_timeout": 20, "retries": 2}
     with yt_dlp.YoutubeDL(opts) as y:
         y.extract_info(f"https://api.soundcloud.com/tracks/{sid}")
     files = [p for p in Path(folder).iterdir() if p.is_file() and not p.name.endswith(".part")]

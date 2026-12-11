@@ -1,0 +1,21 @@
+name: Deploy the website
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "Dockerfile", "requirements-site.txt", "pyproject.toml", "packaging/hf/**",
+            ".github/workflows/deploy-site.yml"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install "huggingface_hub>=0.24"
+      - run: python packaging/hf/deploy.py
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}

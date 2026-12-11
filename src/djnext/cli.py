@@ -1,6 +1,7 @@
 """djnext command line.
 
-  djnext app                       open djnext in your browser
+  djnext site                      run the djnext website (anyone pastes their SoundCloud profile)
+  djnext app                       open djnext in your browser (the Mac app: reads your rekordbox library)
   djnext djsets                    look your liked tracks up in DJ tracklists (MixesDB), once per track
   djnext genres                    your likes, sorted into genre lists
   djnext playlist -g tech-house    print a playlist from one genre list (nothing is written)
@@ -25,6 +26,16 @@ def run_app(port: int = typer.Option(8765, help="Port on this computer")):
     from .web.app import serve
 
     serve(port)
+
+
+@app.command()
+def site(port: int = typer.Option(7860, help="Port"), host: str = typer.Option("127.0.0.1", help="Address to listen on")):
+    """Run the djnext website (anyone pastes their SoundCloud profile; nothing to install)."""
+    from .site import sync
+    from .site.app import serve
+
+    sync.pull()
+    serve(port, host)
 
 
 @app.command()
