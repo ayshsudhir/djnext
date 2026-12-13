@@ -26,7 +26,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from .. import __version__
-from ..core import genres, names, picker
+from ..core import lists as mixlists
+from ..core import names, picker
 from ..core.structure import fmt
 from ..export import traktor_nml
 from ..export.cues import plan_cues
@@ -151,6 +152,11 @@ def _track(t, ev: picker.Evidence, verdicts=None) -> dict:
 def _playlist_json(pl: picker.Playlist, lib: Library, ch: Choices, genre: str, verdicts=None) -> dict:
     _, engine = STATE["store"], STATE["engine"]
     ev = engine.view(lib, ch)[3]
+    try:
+        genre = engine.list_id(lib, ch, genre, [s.track.id for s in pl.steps])
+    except ValueError:
+        genre = ""
+    named = engine.lists_for(lib, ch).named(genre)
     cues = {}
     for c in plan_cues(pl.tracks, engine.config(ch)):
         cues.setdefault(c.content_id, []).append({"slot": c.slot, "pad": traktor_nml.HOTCUE.get(c.slot, 0) + 1,
@@ -161,7 +167,7 @@ def _playlist_json(pl: picker.Playlist, lib: Library, ch: Choices, genre: str, v
               "cues": sorted(cues.get(s.track.id, []), key=lambda c: c["slot"])} for s in pl.steps]
     return {"steps": steps, "ids": [s.track.id for s in pl.steps], "shape": pl.shape, "genre": genre,
             "shape_name": picker.SHAPES.get(pl.shape, pl.shape),
-            "name": f"{genres.NAMES.get(genre, 'djnext')} {datetime.now():%d %b %H.%M}"}
+            "name": f"{named.name if named else 'djnext'} {datetime.now():%d %b %H.%M}"}
 
 
 @app.get("/")
@@ -194,6 +200,7 @@ def status(body: Base):
         return out
     ch = Choices.of(body.choices)
     pool, pc, verdicts, ev = engine.view(lib, ch)
+    lists = engine.lists_for(lib, ch)
     c = lib.counts
     ahead = 0
     for other in worker.waiting:
@@ -205,9 +212,10 @@ def status(body: Base):
         "counts": {**c, "removed": pc["removed"], "duplicate": pc["duplicate"], "clips": pc["not_a_track"],
                    "left": left, "minutes": math.ceil((left + min(ahead, 4 * left)) * SECONDS_PER_TRACK / 60) if left else 0},
         "pool": len(pool),
-        "genres": [{"id": g, "name": name, "count": sum(1 for t in pool if verdicts[t.id].genre == g),
-                    "guessed": sum(1 for t in pool if verdicts[t.id].genre == g and not verdicts[t.id].sure)}
-                   for g, name in genres.GENRES],
+        "genres": [{"id": m.id, "name": m.name, "count": sum(1 for t in pool if verdicts[t.id].genre == m.id),
+                    "guessed": 0, "lo": 0 if m.id == mixlists.OTHER else round(m.lo),
+                    "hi": 0 if m.id == mixlists.OTHER else round(m.hi), "artists": m.artists}
+                   for m in lists.lists],
         "tracks": sorted((_track(t, ev, verdicts) for t in pool), key=lambda d: d["label"].lower()),
         "removed": [_track(t, ev) for t in lib.tracks if t.id in set(ch.removed)],
     })
@@ -216,15 +224,13 @@ def status(body: Base):
 
 @app.post("/api/playlist")
 def make_playlist(body: MakeIn):
-    if body.genre not in genres.NAMES:
-        raise HTTPException(400, "Pick a genre first.")
     lib = _lib(_user(body.user))
     ch = Choices.of(body.choices)
     try:
-        pl, verdicts = STATE["engine"].make(lib, ch, body.genre, body.length, body.shape, body.start_id)
+        pl, verdicts, genre = STATE["engine"].make(lib, ch, body.genre, body.length, body.shape, body.start_id)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return _playlist_json(pl, lib, ch, body.genre, verdicts)
+    return _playlist_json(pl, lib, ch, genre, verdicts)
 
 
 @app.post("/api/playlist/view")

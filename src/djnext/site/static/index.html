@@ -29,6 +29,8 @@
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chips button { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 999px; padding: 7px 13px; font: inherit; cursor: pointer; }
   .chips button span { color: var(--dim); margin-left: 4px; font-variant-numeric: tabular-nums; }
+  .chips button small { color: var(--dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .chips button.on small { color: var(--accent-ink); opacity: .75; }
   .chips button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 650; }
   .chips button.on span { color: var(--accent-ink); opacity: .7; }
   .chips button:disabled { opacity: .4; cursor: default; }
@@ -118,8 +120,9 @@
 
   <!-- make a playlist -->
   <section class="card" id="maker" hidden>
-    <label class="f">Genre</label>
+    <label class="f">List <span class="sub" style="font-weight:400">· songs that mix together, each within a few BPM</span></label>
     <div class="chips" id="genre"></div>
+    <div class="sub" id="genreWho" style="margin-top:8px"></div>
     <div class="row" style="margin-top:16px">
       <div>
         <label class="f">Tracks</label>
@@ -153,7 +156,7 @@
       </div>
       <button class="btn" id="makeBtn">Make playlist</button>
     </div>
-    <div class="sub" style="margin-top:10px">Every playlist is a different set: djnext avoids repeating the changes from your last 3 sets of this genre. Hot tracks (🔥 lots of plays and DJ support this year) can come back.</div>
+    <div class="sub" style="margin-top:10px">Every playlist is a different set: djnext avoids repeating the changes from your last 3 sets from this list. Hot tracks (🔥 lots of plays and DJ support this year) can come back.</div>
     <div class="msg" id="makeMsg"></div>
   </section>
 
@@ -167,10 +170,10 @@
   </section>
 
   <details id="more" hidden>
-    <summary id="moreSum">Your genre lists</summary>
+    <summary id="moreSum">Your lists</summary>
     <div class="card">
       <div class="sub" id="countsLine"></div>
-      <div class="sub" style="margin-top:6px"><span class="guess">?</span> = a guess (few clues). Use the menu to move a track to the right list; djnext remembers (in this browser).</div>
+      <div class="sub" style="margin-top:6px">Each list holds songs that sound alike, that DJs play together, and whose tempos are within about 6% of each other. Hover a song to see what it goes with. Use the menu to move a song to another list; djnext remembers (in this browser).</div>
       <div class="glist" id="pool"></div>
       <div id="removedBox"></div>
     </div>
@@ -295,10 +298,15 @@ function renderStatus(s) {
     $("workNote").textContent = "Tracks DJs play back to back come first in your playlists.";
   }
   $("maker").hidden = !s.pool; $("more").hidden = !s.pool;
-  $("sub").textContent = s.pool ? `${s.pool} tracks from your SoundCloud likes, sorted into ${s.genres.filter(g => g.count).length} genre lists` : "The next track, from your own SoundCloud likes.";
-  if (!s.genres.some(g => g.id === GENRE && g.count >= 3)) GENRE = (s.genres.slice().sort((a, b) => b.count - a.count)[0] || {}).id || "";
+  $("sub").textContent = s.pool ? `${s.pool} tracks from your SoundCloud likes, in ${s.genres.filter(g => g.count).length} lists of songs that mix together` : "The next track, from your own SoundCloud likes.";
+  if (!s.genres.some(g => g.id === GENRE)) {  // the lists changed: the list that holds the same song now
+    const was = GENRE.startsWith("list:") && s.tracks.find(t => t.id === GENRE.slice(5));
+    if (was) GENRE = was.genre;
+  }
+  if (!s.genres.some(g => g.id === GENRE && g.count >= 3 && g.id !== "other")) GENRE = (s.genres.filter(g => g.id !== "other").sort((a, b) => b.count - a.count)[0] || {}).id || "";
+  store.set("djnext-genre", GENRE);
   renderGenres();
-  $("moreSum").textContent = `Your genre lists (${s.pool} tracks)`;
+  $("moreSum").textContent = `Your lists (${s.pool} tracks)`;
   const bits = [`From ${c.likes} likes: ${c.analysed} heard`];
   if (c.protected) bits.push(`${c.protected} copy-protected by their label (djnext can't listen to those on SoundCloud: add the song file and it can)`);
   if (c.preview_only) bits.push(`${c.preview_only} SoundCloud Go+ only (SoundCloud lets djnext hear just a 30-second preview: add the song file and it can)`);
@@ -307,9 +315,9 @@ function renderStatus(s) {
   if (c.removed) bits.push(`${c.removed} you said not to use`);
   if (c.failed) bits.push(`${c.failed} SoundCloud wouldn't play`);
   $("countsLine").textContent = bits.join(", ") + `. ${c.dj_found} found in pro DJ sets.`;
-  const opts = (sel) => s.genres.map(g => `<option value="${g.id}" ${g.id === sel ? "selected" : ""}>${esc(g.name)}</option>`).join("");
-  $("pool").innerHTML = s.genres.filter(g => g.count).map(g => `<h3>${esc(g.name)} <span>${g.count} tracks${g.guessed ? ` · ${g.guessed} guessed` : ""}</span></h3>` +
-    s.tracks.filter(t => t.genre === g.id).sort((a, b) => a.bpm - b.bpm).map(t => `<div class="prow"><span>${t.genre_sure ? "" : `<span class="guess" title="${esc(t.genre_why)}">?</span>`}${esc(t.artist)} – ${esc(t.title)} <span class="sub">${t.bpm} · ${t.key}${t.hot ? " · 🔥" : ""}${t.dj_sets ? ` · in ${t.dj_sets} DJ sets` : ""}</span></span><span style="white-space:nowrap"><select data-move="${t.id}" aria-label="Move to genre">${opts(t.genre)}</select> <button class="link" data-rm="${t.id}">Don't use</button></span></div>`).join("")).join("");
+  const opts = (sel) => s.genres.map(g => `<option value="${g.id}" ${g.id === sel ? "selected" : ""}>${esc(listName(g))}</option>`).join("");
+  $("pool").innerHTML = s.genres.filter(g => g.count).map(g => `<h3>${esc(g.name)} <span>${g.lo && g.hi ? `${g.lo}–${g.hi} BPM · ` : ""}${g.count} tracks${g.artists && g.artists.length ? ` · ${esc(g.artists.join(", "))}` : ""}</span></h3>` +
+    s.tracks.filter(t => t.genre === g.id).sort((a, b) => a.bpm - b.bpm).map(t => `<div class="prow"><span title="${esc(t.genre_why)}">${esc(t.artist)} – ${esc(t.title)} <span class="sub">${t.bpm} · ${t.key}${t.hot ? " · 🔥" : ""}${t.dj_sets ? ` · in ${t.dj_sets} DJ sets` : ""}${t.genre_why === "you put it here" ? " · you put it here" : ""}</span></span><span style="white-space:nowrap"><select data-move="${t.id}" aria-label="Move to list">${opts(t.genre)}</select> <button class="link" data-rm="${t.id}">Don't use</button></span></div>`).join("")).join("");
   $("removedBox").innerHTML = s.removed && s.removed.length ? `<div class="sub" style="margin-top:14px">Not used (${s.removed.length})</div>` + s.removed.map(t => `<div class="prow"><span class="sub">${esc(t.artist)} – ${esc(t.title)}</span><button class="link" data-back="${t.id}">Use again</button></div>`).join("") : "";
   for (const t of s.tracks || []) LABEL[t.id] = `${t.artist} – ${t.title}`;
   renderDrive();
@@ -317,10 +325,13 @@ function renderStatus(s) {
 }
 function later(ms) { clearTimeout(timer); timer = setTimeout(refresh, ms); }
 
+function listName(g) { return g.lo && g.hi ? `${g.name} ${g.lo}–${g.hi}` : g.name; }
 function renderGenres() {
   if (!S || !S.genres) return;
   $("makeBtn").textContent = PL && PL.genre === GENRE ? "Make another" : "Make playlist";
-  $("genre").innerHTML = S.genres.filter(g => g.count).map(g => `<button data-genre="${g.id}" class="${g.id === GENRE ? "on" : ""}" ${g.count < 3 ? "disabled" : ""}>${esc(g.name)}<span>${g.count}</span></button>`).join("");
+  $("genre").innerHTML = S.genres.filter(g => g.count).map(g => `<button data-genre="${g.id}" class="${g.id === GENRE ? "on" : ""}" ${g.count < 3 || g.id === "other" ? "disabled" : ""} title="${esc(g.id === "other" ? "Songs that don't mix well with any list: too fast, too slow or too different" : (g.artists || []).join(", "))}">${esc(g.name)} <small>${g.lo && g.hi ? `${g.lo}–${g.hi} BPM` : ""}</small><span>${g.count}</span></button>`).join("");
+  const cur = S.genres.find(g => g.id === GENRE);
+  $("genreWho").textContent = cur && cur.artists && cur.artists.length ? `${cur.name}, ${cur.lo}–${cur.hi} BPM: songs like ${cur.artists.join(", ")}…` : "";
   const keep = $("start").value;
   const inGenre = S.tracks.filter(t => t.genre === GENRE).sort((a, b) => a.bpm - b.bpm);
   $("start").innerHTML = `<option value="">Let djnext choose</option>` + inGenre.map(t => `<option value="${t.id}">${esc(t.artist)} – ${esc(t.title)} (${t.bpm}, ${t.key})</option>`).join("");

@@ -1,7 +1,8 @@
-"""The playlist side of the website: one visitor's likes -> genre lists -> a playlist with hot cues.
+"""The playlist side of the website: one visitor's likes -> lists of songs that mix together (core/lists.py)
+-> a playlist with hot cues.
 
 Nothing about a visitor is kept on the server except their public likes list. Their own choices (tracks they
-don't want, tracks they moved to another genre list, transitions that didn't work, their last few playlists)
+don't want, tracks they moved to another list, transitions that didn't work, their last few playlists)
 live in their browser and come with every request as `Choices`. So do the songs on their pendrive: which ones
 (`only`, when playlists should use just those) and what djnext heard in each file (`files`), so tempo, phrases
 and hot cues follow the version they actually play (often a longer "extended mix" than the SoundCloud upload).
@@ -10,13 +11,16 @@ from __future__ import annotations
 
 import dataclasses
 import random
+import re
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..config import Config
 from ..core import genres, names, picker
+from ..core import lists as mixlists
 from ..core.energy import assign_all
 from ..core.models import Track
 from ..core.popularity import hotness
@@ -29,14 +33,20 @@ RECENT_KEEP = 3
 MAX_FILES = 3000
 TRACK_REST = (1.5, 1.0, 0.5)
 PAIR_REST = (2.5, 1.5, 0.8)
+LISTS_KEEP = 8  # lists kept per library for different choices (moves, "don't use")
+_LIST_ID = re.compile(r"^(list:[0-9A-Za-z_-]{1,40}|other)$")
+
+
+def _list_id(v) -> bool:
+    return isinstance(v, str) and bool(_LIST_ID.match(v))
 
 
 @dataclass
 class Choices:
     removed: List[str] = field(default_factory=list)
-    genres: Dict[str, str] = field(default_factory=dict)  # track id -> genre id
+    genres: Dict[str, str] = field(default_factory=dict)  # track id -> the list the visitor put it in
     blocked: List[Tuple[str, str]] = field(default_factory=list)
-    recent: Dict[str, List[List[str]]] = field(default_factory=dict)  # genre -> last playlists (ids)
+    recent: Dict[str, List[List[str]]] = field(default_factory=dict)  # list id -> last playlists (ids)
     skill: str = "beginner"
     only: List[str] = field(default_factory=list)  # use just these tracks (the ones on the pendrive), if any
     files: Dict[str, dict] = field(default_factory=dict)  # track id -> what djnext heard in the visitor's file
@@ -49,10 +59,10 @@ class Choices:
                    files={str(k): v for k, v in list(files.items())[:MAX_FILES]
                           if isinstance(v, dict) and v.get("bpm") and v.get("phrases")},
                    removed=[str(x) for x in d.get("removed") or []][:2000],
-                   genres={str(k): v for k, v in (d.get("genres") or {}).items() if v in genres.NAMES},
+                   genres={str(k): v for k, v in list((d.get("genres") or {}).items())[:2000] if _list_id(v)},
                    blocked=[(str(a), str(b)) for a, b in (d.get("blocked") or [])][:2000],
                    recent={g: [[str(i) for i in ids][:40] for ids in (v or [])][:RECENT_KEEP]
-                           for g, v in (d.get("recent") or {}).items() if g in genres.NAMES},
+                           for g, v in list((d.get("recent") or {}).items())[:50] if _list_id(g)},
                    skill="advanced" if d.get("skill") == "advanced" else "beginner")
 
 
@@ -69,6 +79,7 @@ class Library:
     built_at: float = 0.0
     links: Dict[str, List[dict]] = field(default_factory=dict)  # where to get each track as a file
     likes: List[Tuple[str, str, str]] = field(default_factory=list)  # every like: (id, artist, title) as shown
+    lists: Dict[tuple, mixlists.Lists] = field(default_factory=dict)  # per (don't use, moves): the lists
 
 
 class Engine:
@@ -184,14 +195,43 @@ class Engine:
             out.append(mine)
         return out
 
+    @staticmethod
+    def lists_for(lib: Library, ch: Choices) -> mixlists.Lists:
+        """The visitor's likes in lists of songs that mix together. Made from all their likes (not just the songs
+        on the pendrive, so the lists don't change when they switch), and kept until the likes change."""
+        key = (tuple(sorted(set(ch.removed))), tuple(sorted(ch.genres.items())))
+        got = lib.lists.get(key)
+        if got is None:
+            pool, _ = picker.pool(lib.tracks, ch.removed)
+            family = {k: v.genre for k, v in genres.sort_likes(pool, lib.cats, {}, lib.heard).items()}
+            got = mixlists.build(pool, lib.base, lib.heard, family, ch.genres)
+            if len(lib.lists) >= LISTS_KEEP:
+                lib.lists.pop(next(iter(lib.lists)))
+            lib.lists[key] = got
+        return got
+
+    def list_id(self, lib: Library, ch: Choices, wanted: str, ids: Sequence[str] = ()) -> str:
+        """The list the visitor means, now. A list id from before the lists changed still finds its songs; failing
+        that, a playlist's list is the one most of its songs are in."""
+        lists = self.lists_for(lib, ch)
+        got = lists.resolve(wanted or "")
+        if got is None:
+            where = Counter(lists.of[i] for i in ids if i in lists.of)
+            got = where.most_common(1)[0][0] if where else None
+        if got is None:
+            raise ValueError("Pick a list first.")
+        return got
+
     def view(self, lib: Library, ch: Choices):
-        """(pool, pool counts, genre verdicts, evidence with this visitor's blocked pairs)"""
+        """(pool, pool counts, each track's list as a Verdict, evidence with this visitor's blocked pairs)"""
         tracks = self.tracks(lib, ch)
         if ch.only:
             only = set(ch.only)
             tracks = [t for t in tracks if t.id in only]
         pool, counts = picker.pool(tracks, ch.removed)
-        verdicts = genres.sort_likes(pool, lib.cats, ch.genres, lib.heard)
+        lists = self.lists_for(lib, ch)
+        verdicts = {t.id: genres.Verdict(lists.of.get(t.id, mixlists.OTHER), True, lists.why.get(t.id, ""))
+                    for t in pool}
         ev = lib.base
         if ch.blocked:
             ev = picker.Evidence(**{**ev.__dict__, "blocked": set(map(tuple, ch.blocked))})
@@ -201,11 +241,12 @@ class Engine:
     def genre_pool(pool: Sequence[Track], verdicts, genre: str) -> List[Track]:
         return [t for t in pool if verdicts[t.id].genre == genre]
 
-    @staticmethod
-    def recent_penalties(ch: Choices, genre: str, hot: Dict[str, float]):
+    def recent_penalties(self, lib: Library, ch: Choices, genre: str, hot: Dict[str, float]):
         tracks: Dict[str, float] = {}
         pairs: Dict[Tuple[str, str], float] = {}
-        for age, ids in enumerate((ch.recent.get(genre) or [])[:RECENT_KEEP]):
+        lists = self.lists_for(lib, ch)
+        mine = [ids for key, v in ch.recent.items() if lists.resolve(key) == genre for ids in v]
+        for age, ids in enumerate(mine[:RECENT_KEEP]):
             for tid in ids:
                 tracks[tid] = max(tracks.get(tid, 0.0), TRACK_REST[age] * (1.0 - hot.get(tid, 0.0)))
             for a, b in zip(ids, ids[1:]):
@@ -213,17 +254,22 @@ class Engine:
         return tracks, pairs
 
     def make(self, lib: Library, ch: Choices, genre: str, length: int, shape: str,
-             start_id: Optional[str] = None) -> Tuple[picker.Playlist, list]:
+             start_id: Optional[str] = None) -> Tuple[picker.Playlist, dict, str]:
+        """(playlist, each track's list, the list's id now)"""
+        genre = self.list_id(lib, ch, genre)
+        if genre == mixlists.OTHER:
+            raise ValueError("The songs in Other don't mix well with each other. Pick a list, or move a song to one.")
         pool, _, verdicts, ev = self.view(lib, ch)
         gp = self.genre_pool(pool, verdicts, genre)
         if len(gp) < 3:
-            raise ValueError(f"Only {len(gp)} tracks in {genres.NAMES.get(genre, genre)} so far. Pick another genre.")
+            named = self.lists_for(lib, ch).named(genre)
+            raise ValueError(f"Only {len(gp)} songs in {named.name if named else 'that list'} so far. Pick another list.")
         start = next((t for t in gp if t.id == start_id), None) if start_id else None
-        recent, recent_pairs = self.recent_penalties(ch, genre, ev.hot)
+        recent, recent_pairs = self.recent_penalties(lib, ch, genre, ev.hot)
         pl = picker.build(gp, ev, length=max(2, min(30, length)), start=start,
                           shape=shape if shape in picker.SHAPES else "build", recent=recent,
                           recent_pairs=recent_pairs, rng=random.Random())
-        return pl, verdicts
+        return pl, verdicts, genre
 
     def restep(self, lib: Library, ch: Choices, ids: Sequence[str], shape: str) -> picker.Playlist:
         _, _, _, ev = self.view(lib, ch)
@@ -239,6 +285,7 @@ class Engine:
         return picker.Playlist(steps, shape)
 
     def options(self, lib: Library, ch: Choices, ids: Sequence[str], position: int, genre: str):
+        genre = self.list_id(lib, ch, genre, ids)
         pool, _, verdicts, ev = self.view(lib, ch)
         gp = self.genre_pool(pool, verdicts, genre)
         by_id = {t.id: t for t in self.tracks(lib, ch)}
@@ -255,13 +302,14 @@ class Engine:
         if not 0 < position < len(ids):
             raise ValueError("Pick a track after the first one.")
         ch.blocked = list(ch.blocked) + [(ids[position - 1], ids[position])]
+        genre = self.list_id(lib, ch, genre, ids)
         pool, _, verdicts, ev = self.view(lib, ch)
         gp = self.genre_pool(pool, verdicts, genre)
         by_id = {t.id: t for t in self.tracks(lib, ch)}
         keep = [by_id[i] for i in ids[:position] if i in by_id]
         if not keep:
             raise ValueError("Make a new playlist.")
-        recent, recent_pairs = self.recent_penalties(ch, genre, ev.hot)
+        recent, recent_pairs = self.recent_penalties(lib, ch, genre, ev.hot)
         rest = picker.build(gp + [t for t in keep if t not in gp], ev, length=len(ids) - len(keep) + 1,
                             start=keep[-1], shape=shape, avoid={t.id for t in keep[:-1]}, recent=recent,
                             recent_pairs=recent_pairs, rng=random.Random())
