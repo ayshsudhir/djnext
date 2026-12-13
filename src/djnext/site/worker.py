@@ -23,14 +23,13 @@ from typing import Dict, List, Optional
 from ..core.models import Track
 from ..ingest import mixesdb
 from . import sc
-from .store import ANALYSIS_VERSION, Store
+from .store import ANALYSIS_VERSION, MAX_S, MIN_S, Store
 
 log = logging.getLogger("djnext.site")
 TURN = 4  # tracks per profile per turn
 LISTENERS = 2  # tracks listened to at once: one downloads while the other is analysed (the free Space has 2 CPUs)
 LIKES_MAX_AGE_H = 24
 FILL_AGAIN_S = 600  # if SoundCloud didn't answer about the likes' details, ask again after 10 minutes
-MIN_S, MAX_S = 120, 15 * 60  # shorter = a clip, longer = a DJ set: not listened to
 
 
 class Worker:
@@ -227,9 +226,13 @@ class Worker:
                 self.now[slot] = f"{info.get('artist', '')} - {info.get('title', '')}".strip(" -")
                 if info.get("duration") and not MIN_S <= info["duration"] <= MAX_S:
                     entry = {"not_a_track": True, "last_try": today}
+                elif info.get("preview_only"):
+                    entry = {"protected": True, "preview_only": True, "last_try": today}
                 else:
                     entry = self._listen(sid, info)
                     entry["checked"] = datetime.now().isoformat(timespec="seconds")
+                    if entry.get("preview"):  # only a preview came through: a 30-second analysis would be wrong
+                        entry = {"protected": True, "preview_only": True, "last_try": today}
             except sc.Protected:
                 entry = {"protected": True, "last_try": today}
             except Exception as e:  # removed, private, network: try again another day (3 times)

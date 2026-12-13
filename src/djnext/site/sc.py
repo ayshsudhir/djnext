@@ -103,7 +103,8 @@ def _api_track(t: dict) -> dict:
             "plays": int(t.get("playback_count") or 0), "likes": int(t.get("likes_count") or 0), "uploaded": uploaded,
             "url": t.get("permalink_url") or "", "buy": buy if buy.startswith(("https://", "http://")) else "",
             "buy_label": (t.get("purchase_title") or "").strip()[:40],
-            "sc_download": bool(t.get("downloadable") and t.get("has_downloads_left"))}
+            "sc_download": bool(t.get("downloadable") and t.get("has_downloads_left")),
+            "preview_only": t.get("policy") == "SNIP"}  # SoundCloud Go+ only: others hear a 30-second preview
 
 
 def meta(ids: Iterable[str]) -> Dict[str, dict]:

@@ -22,6 +22,7 @@ from ..storage import read_json, write_json
 
 DATA = Path(os.environ.get("DJNEXT_DATA", "data/site"))
 ANALYSIS_VERSION = 1  # bump to analyse every track again (a better beat grid / phrase finder)
+MIN_S, MAX_S = 120, 15 * 60  # shorter = a clip, longer = a DJ set or mix: never listened to, never in a playlist
 
 
 class Store:
@@ -73,7 +74,12 @@ class Store:
 
     def gave_up(self, sid: str, max_tries: int = 3) -> bool:
         h = self.heard.get(sid) or {}
-        return bool(h.get("protected")) or h.get("failed", 0) >= max_tries or bool(h.get("not_a_track"))
+        if h.get("not_a_track"):
+            # Go+ tracks once looked like 30-second clips (SoundCloud gave the preview's length): a track whose
+            # full length is now known to be a normal song's is looked at again. DJ sets stay out.
+            d = (self.tracks.get(sid) or {}).get("duration") or 0
+            return not MIN_S <= d <= MAX_S
+        return bool(h.get("protected")) or h.get("failed", 0) >= max_tries
 
     def tried_today(self, sid: str) -> bool:
         h = self.heard.get(sid) or {}

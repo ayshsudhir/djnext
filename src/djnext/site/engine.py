@@ -23,7 +23,7 @@ from ..core.popularity import hotness
 from ..ingest import listen, mixesdb
 from ..ingest.analyse import structure_from
 from . import sc
-from .store import Store
+from .store import MAX_S, Store
 
 RECENT_KEEP = 3
 MAX_FILES = 3000
@@ -109,12 +109,13 @@ class Engine:
             likes = list(p.get("likes", []))
             infos = {x["id"]: dict(s.tracks.get(x["id"]) or {}) for x in likes}
             heard = {x["id"]: dict(s.heard.get(x["id"]) or {}) for x in likes}
-        counts = {"likes": len(likes), "analysed": 0, "protected": 0, "not_a_track": 0, "failed": 0, "waiting": 0}
+        counts = {"likes": len(likes), "analysed": 0, "protected": 0, "preview_only": 0, "not_a_track": 0, "failed": 0,
+                  "waiting": 0}
         tracks: List[Track] = []
         for x in likes:
             sid, h, info = x["id"], heard[x["id"]], infos[x["id"]]
             if h.get("protected"):
-                counts["protected"] += 1
+                counts["preview_only" if h.get("preview_only") else "protected"] += 1
             elif h.get("not_a_track"):
                 counts["not_a_track"] += 1
             elif h.get("failed", 0) >= 3:
@@ -169,7 +170,7 @@ class Engine:
         for t in lib.tracks:
             an = ch.files.get(t.id)
             st = None
-            if an:
+            if an and t.duration <= MAX_S:  # a DJ set on SoundCloud stays a set, whatever file is matched to it
                 try:
                     st = structure_from(an)
                 except (KeyError, TypeError, ValueError):

@@ -207,6 +207,42 @@ def test_protected_clips_and_failures(tmp_path):
     assert w.todo_listen("a") == []  # tried today: again tomorrow
 
 
+def test_go_plus_songs_wait_for_your_file(tmp_path):
+    """SoundCloud Go+ tracks: others only hear a 30-second preview. Not a clip, and not analysed from the preview."""
+    from djnext.site.engine import Engine
+
+    s = store_with(tmp_path, {"a": ["1", "2"]})
+    streamed = []
+
+    def listen(sid, info):
+        streamed.append(sid)
+        return {"v": 1, "styles": {}, "an": {"bpm": 128}, "av": ANALYSIS_VERSION, "heard_s": 30.0, "preview": True}
+
+    meta = {"1": {"title": "Nazareth", "duration": 211.6, "preview_only": True, "buy": ""}}
+    w = Worker(s, listen_fn=listen, details_fn=lambda sid: {"title": sid, "duration": 211.6},
+               meta_fn=lambda ids: {i: meta[i] for i in ids if i in meta})
+    w.want("a")
+    w.listen_step()
+    assert s.heard["1"]["protected"] and s.heard["1"]["preview_only"] and streamed == ["2"]  # SoundCloud said so
+    assert s.heard["2"]["preview_only"] and not s.analysed("2")  # only a preview came through: not used
+    assert Engine(s).library("a").counts["preview_only"] == 2
+
+
+def test_misfiled_go_plus_songs_are_looked_at_again_but_sets_stay_out(tmp_path):
+    s = store_with(tmp_path, {"a": ["song", "set"]})
+    s.tracks["song"] = {"title": "Nazareth", "duration": 211.6, "checked": "x", "buy": ""}  # full length known now
+    s.tracks["set"] = {"title": "Sunrise Set @ Club Space", "duration": 179 * 60.0, "checked": "x", "buy": ""}
+    for sid in ("song", "set"):
+        s.heard[sid] = {"not_a_track": True, "last_try": "2026-12-11"}  # filed when SoundCloud gave a preview's 30 s
+    assert not s.gave_up("song") and s.gave_up("set")
+    w = Worker(s, listen_fn=lambda sid, info: {"v": 1, "an": {"bpm": 128}, "av": ANALYSIS_VERSION, "preview": True},
+               meta_fn=lambda ids: {})
+    w.want("a")
+    assert w.todo_listen("a") == ["song"]
+    w.listen_step()
+    assert s.heard["song"]["preview_only"] and s.heard["set"] == {"not_a_track": True, "last_try": "2026-12-11"}
+
+
 def test_likes_read_earlier_get_their_download_links(tmp_path):
     import time
 
@@ -410,3 +446,16 @@ def test_likes_listing_entries():
     assert e == {"id": "123", "title": "Age", "artist": "", "url": "https://soundcloud.com/waxmotif/age-of-love-remix"}
     assert sc._entry_track({"url": "https://api.soundcloud.com/tracks/456"})["id"] == "456"
     assert sc._entry_track({"url": "https://soundcloud.com/u/sets/my-list", "id": 9}) is None  # a liked playlist
+
+
+def test_dj_sets_stay_out_even_with_a_song_file(client, monkeypatch):
+    dj_set = next(t for t in LIKED if t.duration > 15 * 60)
+    sid = dj_set.soundcloud_id
+    six_min = dict(entry(dj_set)["an"], duration=360.0)
+    st = client.post("/api/status", json={**me(), "choices": {"files": {sid: six_min}}}).json()
+    assert sid not in {t["id"] for t in st["tracks"]}
+
+    client.store.heard[sid] = {"not_a_track": True, "last_try": "2026-12-11"}
+    monkeypatch.setattr(client.worker, "hear_file", lambda path, info=None: {"v": 1, "an": six_min, "av": ANALYSIS_VERSION})
+    assert client.post(f"/api/file?user=me&sid={sid}&name=set.mp3", content=b"x" * 60_000).status_code == 200
+    assert client.store.heard[sid] == {"not_a_track": True, "last_try": "2026-12-11"}  # not kept for a set

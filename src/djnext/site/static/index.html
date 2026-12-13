@@ -281,7 +281,7 @@ function renderStatus(s) {
     $("workNote").textContent = "";
     return later(2500);
   }
-  const done = c.analysed + c.protected + c.not_a_track + c.failed;
+  const done = c.analysed + c.protected + (c.preview_only || 0) + c.not_a_track + c.failed;
   const listening = c.left > 0;
   $("work").hidden = !listening && c.dj_checked >= c.analysed;
   if (listening) {
@@ -301,6 +301,7 @@ function renderStatus(s) {
   $("moreSum").textContent = `Your genre lists (${s.pool} tracks)`;
   const bits = [`From ${c.likes} likes: ${c.analysed} heard`];
   if (c.protected) bits.push(`${c.protected} copy-protected by their label (djnext can't listen to those on SoundCloud: add the song file and it can)`);
+  if (c.preview_only) bits.push(`${c.preview_only} SoundCloud Go+ only (SoundCloud lets djnext hear just a 30-second preview: add the song file and it can)`);
   if (c.clips + c.not_a_track) bits.push(`${c.clips + c.not_a_track} clips or DJ sets`);
   if (c.duplicate) bits.push(`${c.duplicate} second uploads`);
   if (c.removed) bits.push(`${c.removed} you said not to use`);

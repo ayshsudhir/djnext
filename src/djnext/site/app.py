@@ -33,7 +33,7 @@ from ..export.cues import plan_cues
 from . import files as song_files
 from . import sc
 from .engine import Choices, Engine, Library
-from .store import Store
+from .store import MAX_S, Store
 from .worker import Worker
 
 STATIC = Path(__file__).parent / "static"
@@ -347,8 +347,9 @@ async def song_file(request: Request, user: str, sid: str, name: str = ""):
         raise HTTPException(422, "djnext couldn't read that file. Is it a song (MP3, WAV, AIFF, FLAC)?")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+    is_set = ((store.tracks.get(sid) or {}).get("duration") or 0) > MAX_S  # DJ sets and mixes never go in playlists
     with store.lock:
-        if not store.analysed(sid):
+        if not store.analysed(sid) and not is_set:
             store.heard[sid] = {**entry, "from_file": True, "checked": datetime.now().isoformat(timespec="seconds")}
             store.touch("heard")
     an = entry["an"]
