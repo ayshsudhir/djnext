@@ -1,26 +1,36 @@
-"""djnext on the web: paste a SoundCloud profile, get playlists from its likes with hot cues for rekordbox.
+"""djnext on the web: paste a SoundCloud profile, get playlists from its likes, put them on a pendrive for Traktor.
+
+The visitor gets the songs themselves (free downloads, stores). The page sends each song file here once to find
+its beats and drops (deleted straight away), copies it to the pendrive (in Chrome/Edge, which let a page write
+into a folder the visitor picks) and writes a Traktor playlist file with hot cues next to it.
 
 Run locally:  djnext site            (http://127.0.0.1:7860)
 On Hugging Face Spaces the Dockerfile starts it the same way.
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
+import os
 import re
+import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from .. import __version__
 from ..core import genres, names, picker
 from ..core.structure import fmt
+from ..export import traktor_nml
 from ..export.rekordbox_cues import plan_cues
-from ..export.rekordbox_xml import playlist_xml
+from . import files as song_files
 from . import sc
 from .engine import Choices, Engine, Library
 from .store import Store
@@ -28,6 +38,7 @@ from .worker import Worker
 
 STATIC = Path(__file__).parent / "static"
 SECONDS_PER_TRACK = 12  # listening, on the website's computer (for the "about N minutes" estimate)
+MAX_FILE_MB = 300  # a 10-minute WAV is about 100 MB
 log = logging.getLogger("djnext.site")
 
 app = FastAPI(title="djnext", docs_url=None, redoc_url=None)
@@ -100,6 +111,15 @@ class ListIn(Base):
     name: str = ""
 
 
+class MatchIn(Base):
+    names: List[str]
+
+
+class TraktorIn(ListIn):
+    volume: str  # the pendrive's name
+    paths: Dict[str, dict] = {}  # track id -> {"path": "djnext/Tracks/Song.mp3", "size": bytes}
+
+
 def _user(raw: str) -> str:
     u = sc.user_from_link(raw)
     if not u:
@@ -133,9 +153,11 @@ def _playlist_json(pl: picker.Playlist, lib: Library, ch: Choices, genre: str, v
     ev = engine.view(lib, ch)[3]
     cues = {}
     for c in plan_cues(pl.tracks, engine.config(ch)):
-        cues.setdefault(c.content_id, []).append({"slot": c.slot, "at": fmt(c.seconds), "s": round(c.seconds, 2),
+        cues.setdefault(c.content_id, []).append({"slot": c.slot, "pad": traktor_nml.HOTCUE.get(c.slot, 0) + 1,
+                                                  "at": fmt(c.seconds), "s": round(c.seconds, 2),
                                                   "what": c.comment.replace("djnext ", "")})
-    steps = [{**_track(s.track, ev, verdicts), "why": s.why,
+    steps = [{**_track(s.track, ev, verdicts), "why": s.why, "get": lib.links.get(s.track.id, []),
+              "mine": s.track.id in ch.files,
               "cues": sorted(cues.get(s.track.id, []), key=lambda c: c["slot"])} for s in pl.steps]
     return {"steps": steps, "ids": [s.track.id for s in pl.steps], "shape": pl.shape, "genre": genre,
             "shape_name": picker.SHAPES.get(pl.shape, pl.shape),
@@ -275,17 +297,93 @@ def outside(body: ListIn):
     return {"tracks": out, "checked": checked}
 
 
-@app.post("/api/xml")
-def xml(body: ListIn):
-    """The playlist as a rekordbox XML file, with hot cues E (cue in), F (swap the bass), G (start the next)."""
+@app.post("/api/match")
+def match_files(body: MatchIn):
+    """Which liked track each of these song files is (from the file names only), and every like to choose from."""
+    lib = _lib(_user(body.user))
+    heard = {t.id for t in lib.tracks}
+    likes = sorted(lib.likes, key=lambda x: x[0] not in heard)  # a second upload of a song: the heard one
+    got = song_files.match([n for n in body.names[:500] if n.lower().endswith(song_files.AUDIO)], likes)
+    return {"matches": got, "likes": sorted(({"id": i, "label": f"{a} – {t}" if a else t} for i, a, t in lib.likes),
+                                            key=lambda x: x["label"].lower())}
+
+
+@app.post("/api/file")
+async def song_file(request: Request, user: str, sid: str, name: str = ""):
+    """One song file from the visitor's computer (the request body): what djnext hears in it. The file is
+    deleted as soon as it's read. If SoundCloud never let djnext hear this track (copy-protected), what's heard
+    here is kept for it (the tempo, key and phrases, never the audio), so it can go in playlists from now on."""
+    store, worker, _ = _parts()
+    u = _user(user)
+    p = store.profile(u) or {}
+    if sid not in {x["id"] for x in p.get("likes", [])}:
+        raise HTTPException(400, "That song isn't one of your SoundCloud likes.")
+    ext = Path(name).suffix.lower()
+    if ext not in song_files.AUDIO:
+        raise HTTPException(400, "djnext reads MP3, WAV, AIFF, FLAC, M4A and OGG files.")
+    folder = tempfile.mkdtemp(prefix="djnext-file-")
+    path = os.path.join(folder, "song" + ext)
+    size = 0
+    try:
+        with open(path, "wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_FILE_MB * 1024 * 1024:
+                    raise HTTPException(413, f"That file is over {MAX_FILE_MB} MB.")
+                f.write(chunk)
+        if size < 50_000:
+            raise HTTPException(400, "That file is too small to be a song.")
+
+        def hear():
+            with worker.file_lock:
+                return worker.hear_file(path)
+        entry = await run_in_threadpool(hear)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.warning("file %s (%s): %r", sid, name, e)
+        raise HTTPException(422, "djnext couldn't read that file. Is it a song (MP3, WAV, AIFF, FLAC)?")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    with store.lock:
+        if not store.analysed(sid):
+            store.heard[sid] = {**entry, "from_file": True, "checked": datetime.now().isoformat(timespec="seconds")}
+            store.touch("heard")
+    an = entry["an"]
+    return {"an": an, "bitrate": int(size * 8 / an["duration"]) if an.get("duration") else 0}
+
+
+@app.post("/api/traktor")
+def traktor(body: TraktorIn):
+    """The playlist as a Traktor playlist file, with the songs that are on the pendrive, in playlist order.
+    Hot cues come from the visitor's own files: 5 cue in, 6 swap the bass, 7 start the next song."""
     lib = _lib(_user(body.user))
     ch = Choices.of(body.choices)
+    volume = (body.volume or "").strip()
+    if not volume or len(volume) > 80 or "/" in volume or ":" in volume:
+        raise HTTPException(400, "Choose your pendrive first.")
     pl = STATE["engine"].restep(lib, ch, body.ids, body.shape)
+    songs: Dict[str, traktor_nml.SongFile] = {}
+    for t in pl.tracks:
+        info, an = body.paths.get(t.id) or {}, ch.files.get(t.id) or {}
+        path = str(info.get("path") or "")
+        if an and traktor_nml.safe_path(path):
+            songs[t.id] = traktor_nml.SongFile(path, int(info.get("size") or 0), float(an.get("first_downbeat") or 0))
+    keep = [t for t in pl.tracks if t.id in songs]
+    if not keep:
+        raise HTTPException(400, "None of this playlist's songs are on your pendrive yet.")
     name = (body.name or "").strip()[:80] or f"djnext {datetime.now():%d %b %H.%M}"
-    text = playlist_xml(name, pl.tracks, plan_cues(pl.tracks, STATE["engine"].config(ch)), version=__version__)
-    fname = re.sub(r"[^A-Za-z0-9 ._-]+", "", name).strip().replace(" ", "_") or "djnext"
-    return Response(text, media_type="application/xml",
-                    headers={"Content-Disposition": f'attachment; filename="{fname}.xml"'})
+    cues = plan_cues(keep, STATE["engine"].config(ch))
+    shown = []  # Traktor shows the real artist and title, not the label's upload name
+    for t in keep:
+        artist, title = names.display(t)
+        shown.append(dataclasses.replace(t, artist=artist, title=title))
+    text = traktor_nml.playlist_nml(name, shown, songs, cues, volume)
+    fname = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "", name).strip(" .") or "djnext"
+    return {"nml": text, "file": f"{fname}.nml", "count": len(keep),
+            "left_out": [t.id for t in pl.tracks if t.id not in songs]}
 
 
 def serve(port: int = 7860, host: str = "127.0.0.1") -> None:

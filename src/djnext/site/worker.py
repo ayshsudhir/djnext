@@ -3,7 +3,9 @@
   listen  for each like: SoundCloud's details, then stream it once, work out tempo / key / beat grid / phrases
           and what it sounds like, and delete the audio straight away (about 10 seconds a track)
   dj      look each analysed like up in pro DJ tracklists (MixesDB), about 15 seconds a track, politely
-  likes   read a profile's likes again when it's opened and the list is over a day old
+  likes   read a profile's likes again when it's opened and the list is over a day old, with SoundCloud's
+          details of every track (50 at a time, including where to download or buy it)
+  files   a song file the visitor sends from their computer: heard the same way, then deleted
 
 Profiles take turns a few tracks at a time, newest likes first, so nobody waits for someone else's 500 likes.
 """
@@ -27,23 +29,28 @@ log = logging.getLogger("djnext.site")
 TURN = 4  # tracks per profile per turn
 LISTENERS = 2  # tracks listened to at once: one downloads while the other is analysed (the free Space has 2 CPUs)
 LIKES_MAX_AGE_H = 24
+FILL_AGAIN_S = 600  # if SoundCloud didn't answer about the likes' details, ask again after 10 minutes
 MIN_S, MAX_S = 120, 15 * 60  # shorter = a clip, longer = a DJ set: not listened to
 
 
 class Worker:
-    def __init__(self, store: Store, listen_fn=None, details_fn=None, dj_fn=None, likes_fn=None):
+    def __init__(self, store: Store, listen_fn=None, details_fn=None, dj_fn=None, likes_fn=None, meta_fn=None):
         self.store = store
         self.waiting: "OrderedDict[str, float]" = OrderedDict()  # user -> when last asked for
         self.reading: Dict[str, str] = {}  # user -> "" while reading likes, or an error message
+        self.filling: set = set()  # users whose likes' details are being asked for right now
+        self._filled_at: Dict[str, float] = {}
         self.now: Dict[str, str] = {}  # "listen"/"dj" -> what's happening right now
         self._ear = None
         self._listen = listen_fn or self._listen_one
         self._details = details_fn or sc.details
         self._dj = dj_fn or (lambda t: mixesdb.lookup(t, self.store.dj))
         self._likes = likes_fn or sc.likes
+        self._meta = meta_fn or sc.meta
         self.busy: set = set()  # tracks being listened to right now (so two listeners never take the same one)
         self._busy_lock = threading.Lock()
         self._ear_lock = threading.Lock()
+        self.file_lock = threading.Lock()  # one visitor's file at a time (the free Space has 2 CPUs)
         self._wake = threading.Event()
         self._stop = False
         self.threads: List[threading.Thread] = []
@@ -65,7 +72,20 @@ class Worker:
         if (p is None or stale) and key not in self.reading:
             self.reading[key] = ""
             threading.Thread(target=self._read_likes, args=(user,), daemon=True).start()
+        elif p and key not in self.reading and key not in self.filling \
+                and time.time() - self._filled_at.get(key, 0) > FILL_AGAIN_S:
+            need = [x["id"] for x in p.get("likes", []) if "buy" not in (self.store.tracks.get(x["id"]) or {})]
+            if need:  # likes read before djnext asked SoundCloud where to get each track
+                self.filling.add(key)
+                threading.Thread(target=self._fill_later, args=(key, need), daemon=True).start()
         self._wake.set()
+
+    def _fill_later(self, key: str, ids: List[str]) -> None:
+        self._filled_at[key] = time.time()
+        try:
+            self._fill_meta(ids)
+        finally:
+            self.filling.discard(key)
 
     def _read_likes(self, user: str) -> None:
         key = user.lower()
@@ -73,6 +93,7 @@ class Worker:
             got = self._likes(user)
             if got or self.store.profile(key) is None:
                 self.store.set_likes(user, got)
+            self._fill_meta([x["id"] for x in got])
             self.reading.pop(key, None)
         except Exception as e:  # unknown profile, SoundCloud hiccup
             log.warning("likes of %s: %r", user, e)
@@ -80,6 +101,27 @@ class Worker:
                                  if "404" in str(e) or "Unable to download" in str(e) else
                                  f"Couldn't read the likes from SoundCloud just now ({type(e).__name__}). Try again in a minute.")
         self._wake.set()
+
+    def _fill_meta(self, ids: List[str]) -> None:
+        """SoundCloud's details for likes that don't have them yet (or were looked at the old, one-by-one way,
+        which didn't ask where to get the track)."""
+        s = self.store
+        need = [sid for sid in ids if "buy" not in (s.tracks.get(sid) or {})]
+        if not need:
+            return
+        try:
+            got = self._meta(need)
+        except Exception as e:  # SoundCloud hiccup: the one-by-one way still works while listening
+            log.warning("details of %d tracks: %r", len(need), e)
+            return
+        now = datetime.now().isoformat(timespec="seconds")
+        with s.lock:
+            for sid, info in got.items():
+                s.tracks[sid] = {**(s.tracks.get(sid) or {}), **info, "checked": now}
+            for sid in need:
+                if sid not in got:  # gone or private: don't ask again every time
+                    s.tracks[sid] = {**(s.tracks.get(sid) or {}), "buy": ""}
+            s.touch("tracks")
 
     # ---------- what's left to do ----------
 
@@ -116,8 +158,6 @@ class Worker:
 
     def _listen_one(self, sid: str, info: dict) -> dict:
         """Stream, analyse, hear, delete. Returns the heard entry."""
-        import essentia.standard as es
-
         from ..ingest import analyse
 
         folder = tempfile.mkdtemp(prefix="djnext-listen-")
@@ -126,6 +166,24 @@ class Worker:
             audio = analyse.load_audio(path)
         finally:
             shutil.rmtree(folder, ignore_errors=True)  # the audio is gone before any analysis starts
+        return self._hear(audio, info)
+
+    def hear_file(self, path: str, info: Optional[dict] = None) -> dict:
+        """A song file the visitor sent (the caller deletes it): the same analysis as a streamed track."""
+        from ..ingest import analyse
+
+        audio = analyse.load_audio(path)
+        if len(audio) < 30 * analyse.SR:
+            raise ValueError("That file is shorter than 30 seconds.")
+        if len(audio) > 20 * 60 * analyse.SR:
+            raise ValueError("That file is longer than 20 minutes: a DJ mix, not a track?")
+        return self._hear(audio, info or {})
+
+    def _hear(self, audio, info: dict) -> dict:
+        import essentia.standard as es
+
+        from ..ingest import analyse
+
         an = analyse.from_features(analyse.features(audio)).as_dict()
         audio16 = es.Resample(inputSampleRate=analyse.SR, outputSampleRate=16000, quality=4)(audio)
         del audio
@@ -158,6 +216,9 @@ class Worker:
             today = datetime.now().date().isoformat()
             try:
                 info = s.tracks.get(sid)
+                if not info or not info.get("checked"):
+                    self._fill_meta([sid])
+                    info = s.tracks.get(sid)
                 if not info or not info.get("checked"):
                     info = {**self._details(sid), "checked": datetime.now().isoformat(timespec="seconds")}
                     with s.lock:

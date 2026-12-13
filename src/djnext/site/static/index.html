@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>djnext: the next track, from your SoundCloud likes</title>
-<meta name="description" content="Paste your SoundCloud profile. djnext makes DJ playlists from your likes where every track mixes into the next, with hot cues for rekordbox.">
+<meta name="description" content="Paste your SoundCloud profile. djnext makes DJ playlists from your likes where every track mixes into the next, and puts them on your pendrive for Traktor with hot cues.">
 <style>
   :root {
     --bg: #0d0c12; --card: #17151f; --line: #2a2735; --text: #f2f0f7; --dim: #9a95a8;
@@ -74,6 +74,13 @@
   .progress div { height: 100%; background: var(--accent); transition: width .4s; }
   .how ol { list-style: decimal; padding-left: 20px; margin: 8px 0 0; }
   .how li { margin: 4px 0; }
+  .have { font-size: 12.5px; margin-top: 5px; color: var(--dim); }
+  .have a { color: var(--text); }
+  .have.ok { color: var(--good); }
+  .have.ready { color: var(--warn); }
+  .pd { font-size: 13px; color: var(--dim); }
+  .pd b { color: var(--text); }
+  .drop { position: fixed; inset: 0; background: rgba(13,12,18,.85); border: 3px dashed var(--accent); display: flex; align-items: center; justify-content: center; font-size: 20px; z-index: 9; pointer-events: none; }
   .foot { color: var(--dim); font-size: 12px; margin-top: 30px; text-align: center; line-height: 1.6; }
   .foot a { color: var(--dim); }
   @media (max-width: 560px) {
@@ -92,7 +99,7 @@
 
   <!-- who are you on SoundCloud -->
   <section class="card" id="setup" hidden>
-    <div class="hero">Paste your SoundCloud profile. djnext makes DJ playlists from the tracks you liked, where every track mixes cleanly into the next, with hot cues for rekordbox.</div>
+    <div class="hero">Paste your SoundCloud profile. djnext makes DJ playlists from the tracks you liked, where every track mixes cleanly into the next, and puts them on your pendrive for Traktor, with hot cues.</div>
     <label class="f" for="scuser" style="margin-top:14px">Your SoundCloud profile link</label>
     <div class="row">
       <input type="text" id="scuser" placeholder="https://soundcloud.com/your-name" style="flex:1 1 260px" autocomplete="off">
@@ -126,6 +133,12 @@
           <button data-v="build" class="on">Warm up, then build</button><button data-v="peak">Peak time</button>
         </div>
       </div>
+      <div id="fromBox" hidden>
+        <label class="f">Songs</label>
+        <div class="seg" id="from">
+          <button data-v="all" class="on">All my likes</button><button data-v="pendrive">On my pendrive <span id="ownedN"></span></button>
+        </div>
+      </div>
       <div>
         <label class="f">You are</label>
         <div class="seg" id="skill">
@@ -148,6 +161,11 @@
     <ol id="steps"></ol>
   </section>
 
+  <section class="card" id="filesCard" hidden>
+    <div id="filesLine"></div>
+    <div id="loose"></div>
+  </section>
+
   <details id="more" hidden>
     <summary id="moreSum">Your genre lists</summary>
     <div class="card">
@@ -163,26 +181,31 @@
     djnext is free and <a href="https://github.com/ayshsudhir/djnext" target="_blank" rel="noopener">open source</a>.
     It listens with the Discogs-EffNet model by the <a href="https://essentia.upf.edu/models.html" target="_blank" rel="noopener">Music Technology Group, UPF</a> (CC BY-NC-ND 4.0)
     and learns from DJ tracklists on <a href="https://www.mixesdb.com" target="_blank" rel="noopener">MixesDB</a>.
-    Not affiliated with SoundCloud or rekordbox. <span id="ver"></span>
+    Not affiliated with SoundCloud or Native Instruments. <span id="ver"></span>
   </div>
 </main>
 
 <div class="bar" id="bar" hidden>
   <div class="in">
     <input type="text" id="plName" aria-label="Playlist name">
-    <button class="btn" id="xmlBtn">Download for rekordbox</button>
-    <button class="link" id="howBtn">How to add it to rekordbox</button>
+    <button class="ghost" id="addBtn">Add song files</button>
+    <button class="btn" id="putBtn">Put on pendrive</button>
+    <button class="link" id="howBtn">How it works</button>
   </div>
+  <div class="in" style="padding-top:0;display:block"><div class="pd" id="pdLine"></div><div class="pd" id="pdMsg"></div></div>
   <div class="in how" id="how" hidden style="padding-top:0;display:block;font-size:13.5px">
     <ol>
-      <li>Press <b>Download for rekordbox</b>. You get a small file with this playlist and hot cues <b>E</b> (cue in), <b>F</b> (swap the bass) and <b>G</b> (start the next track).</li>
-      <li>In rekordbox open <b>Preferences → Advanced → Database</b>. Under <b>rekordbox xml</b>, press <b>Browse</b> and pick the file (it's in your Downloads).</li>
-      <li>Still in Preferences, <b>View → Layout</b>: tick <b>rekordbox xml</b> so it shows in the left sidebar.</li>
-      <li>In the sidebar open <b>rekordbox xml → Playlists → djnext</b>, right-click the playlist and choose <b>Import Playlist</b>.</li>
+      <li>Get the songs as files: each song in the playlist has a link to its free download or a store. They land in your Downloads.</li>
+      <li>Drag the files onto this page, or press <b>Add song files</b>. djnext works out which song each file is.</li>
+      <li>Press <b>Put on pendrive</b> and choose your pendrive (the drive itself, from the sidebar of the window). Each song goes to djnext once to find its beats and drops (it isn't kept), then it's copied to the <b>djnext</b> folder on the pendrive, with this playlist as a Traktor playlist file.</li>
+      <li>In Traktor, right-click <b>Playlists</b> in the browser on the left, choose <b>Import Playlist</b>, open the pendrive, then <b>djnext → Playlists</b>, and pick the playlist.</li>
     </ol>
-    <div class="sub" style="margin-top:6px">The hot cue times are also shown under each track here, so you can set them by hand too.</div>
+    <div class="sub" style="margin-top:6px">Hot cues: <b>1</b> the first beat of a bar (the beat grid), <b>5</b> cue in (the song also loads there), <b>6</b> swap the bass, <b>7</b> start the next song. They're set on your own file, so they fit even if it's a longer version than the SoundCloud upload. If Traktor can't find a song, check the pendrive is plugged in and still has the same name.</div>
   </div>
 </div>
+<input type="file" id="pickMany" multiple accept=".mp3,.wav,.aif,.aiff,.flac,.m4a,.ogg,audio/*" hidden>
+<input type="file" id="pickOne" accept=".mp3,.wav,.aif,.aiff,.flac,.m4a,.ogg,audio/*" hidden>
+<div class="drop" id="dropHint" hidden>Drop the song files here</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -197,13 +220,39 @@ let S = null, PL = null, GENRE = store.get("djnext-genre", ""), timer = null;
 function choices() { return store.get("djnext-choices:" + USER, {removed: [], genres: {}, blocked: [], recent: {}, skill: "beginner"}); }
 function saveChoices(c) { store.set("djnext-choices:" + USER, c); }
 
+// ---------- the pendrive ----------
+// Chrome and Edge let a page write into a folder the visitor picks. The pendrive gets a "djnext" folder with
+// Tracks/ (the songs), Playlists/ (Traktor playlist files) and djnext.json: which liked track each song is and
+// what djnext heard in it. This browser keeps a copy of that list (OWNED) for making playlists.
+const CAN_WRITE = "showDirectoryPicker" in window;
+let DRIVE = null;  // the pendrive (a folder handle, remembered in IndexedDB)
+let MAN = null;  // djnext.json from the pendrive
+let OWNED = store.get("djnext-owned", {});  // track id -> {file, size, an}
+let FILES = {};  // track id -> a File the visitor added, not on the pendrive yet
+let LOOSE = [];  // added files djnext couldn't place
+let LIKES = [];  // every like [{id, label}], for placing a file by hand
+let FROM = store.get("djnext-from", "all");
+const LABEL = {};
+const idb = {
+  open() { return new Promise((ok, no) => { const r = indexedDB.open("djnext", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); },
+  async get(k) { try { const db = await this.open(); return await new Promise(ok => { const r = db.transaction("kv").objectStore("kv").get(k); r.onsuccess = () => ok(r.result); r.onerror = () => ok(undefined); }); } catch (e) { return undefined; } },
+  async set(k, v) { try { const db = await this.open(); await new Promise(ok => { const tx = db.transaction("kv", "readwrite"); tx.objectStore("kv").put(v, k); tx.oncomplete = ok; tx.onerror = ok; }); } catch (e) {} },
+};
+function myChoices(withFiles) {
+  const c = choices();
+  if (FROM === "pendrive") c.only = Object.keys(OWNED);
+  if (withFiles) c.files = Object.fromEntries(Object.entries(OWNED).map(([k, v]) => [k, v.an]));
+  return c;
+}
+
 async function api(path, body) {
   const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.detail || `Something went wrong (${r.status})`);
   return d;
 }
-const withMe = (extra) => ({user: USER, choices: choices(), ...extra});
+const withMe = (extra) => ({user: USER, choices: myChoices(false), ...extra});
+const withMine = (extra) => ({user: USER, choices: myChoices(true), ...extra});  // with what's heard in your files
 function seg(id) { return $(id).querySelector(".on").dataset.v; }
 for (const id of ["len", "shape", "skill"]) $(id).addEventListener("click", e => {
   if (e.target.tagName !== "BUTTON") return;
@@ -213,7 +262,7 @@ for (const id of ["len", "shape", "skill"]) $(id).addEventListener("click", e =>
 function msg(el, text, kind) { $(el).className = "msg " + (kind || ""); $(el).textContent = text || ""; }
 
 function showSetup(text) {
-  $("setup").hidden = false; ["work", "maker", "more", "result", "bar"].forEach(i => $(i).hidden = true);
+  $("setup").hidden = false; ["work", "maker", "more", "result", "bar", "filesCard"].forEach(i => $(i).hidden = true);
   $("changeBtn").hidden = true; $("who").textContent = "";
   if (text) msg("setupMsg", text, "err");
 }
@@ -251,7 +300,7 @@ function renderStatus(s) {
   renderGenres();
   $("moreSum").textContent = `Your genre lists (${s.pool} tracks)`;
   const bits = [`From ${c.likes} likes: ${c.analysed} heard`];
-  if (c.protected) bits.push(`${c.protected} copy-protected by their label (djnext can't listen to those, so it leaves them out)`);
+  if (c.protected) bits.push(`${c.protected} copy-protected by their label (djnext can't listen to those on SoundCloud: add the song file and it can)`);
   if (c.clips + c.not_a_track) bits.push(`${c.clips + c.not_a_track} clips or DJ sets`);
   if (c.duplicate) bits.push(`${c.duplicate} second uploads`);
   if (c.removed) bits.push(`${c.removed} you said not to use`);
@@ -261,6 +310,8 @@ function renderStatus(s) {
   $("pool").innerHTML = s.genres.filter(g => g.count).map(g => `<h3>${esc(g.name)} <span>${g.count} tracks${g.guessed ? ` · ${g.guessed} guessed` : ""}</span></h3>` +
     s.tracks.filter(t => t.genre === g.id).sort((a, b) => a.bpm - b.bpm).map(t => `<div class="prow"><span>${t.genre_sure ? "" : `<span class="guess" title="${esc(t.genre_why)}">?</span>`}${esc(t.artist)} – ${esc(t.title)} <span class="sub">${t.bpm} · ${t.key}${t.hot ? " · 🔥" : ""}${t.dj_sets ? ` · in ${t.dj_sets} DJ sets` : ""}</span></span><span style="white-space:nowrap"><select data-move="${t.id}" aria-label="Move to genre">${opts(t.genre)}</select> <button class="link" data-rm="${t.id}">Don't use</button></span></div>`).join("")).join("");
   $("removedBox").innerHTML = s.removed && s.removed.length ? `<div class="sub" style="margin-top:14px">Not used (${s.removed.length})</div>` + s.removed.map(t => `<div class="prow"><span class="sub">${esc(t.artist)} – ${esc(t.title)}</span><button class="link" data-back="${t.id}">Use again</button></div>`).join("") : "";
+  for (const t of s.tracks || []) LABEL[t.id] = `${t.artist} – ${t.title}`;
+  renderDrive();
   if (listening || c.dj_checked < c.analysed) later(listening ? 8000 : 15000);
 }
 function later(ms) { clearTimeout(timer); timer = setTimeout(refresh, ms); }
@@ -277,7 +328,14 @@ function renderGenres() {
 
 function cueText(cues) {
   if (!cues || !cues.length) return "";
-  return "Hot cues: " + cues.map(c => `<b>${c.slot}</b> ${esc(c.at)} ${esc(c.what.split(":")[0].split(" (")[0].split(" > ")[0])}`).join(" · ");
+  return "Hot cues: " + cues.map(c => `<b>${c.pad}</b> ${esc(c.at)} ${esc(c.what.split(":")[0].split(" (")[0].split(" > ")[0])}`).join(" · ");
+}
+
+function fileLine(s) {
+  if (OWNED[s.id]) return `<div class="have ok">✓ On your pendrive</div>`;
+  if (FILES[s.id]) return `<div class="have ready">📄 ${esc(FILES[s.id].name)}: goes on the pendrive next · <button class="link" data-unfile="${s.id}">not this file</button></div>`;
+  const links = (s.get || []).map(g => `<a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.label)} ↗</a>`).join(" · ");
+  return `<div class="have">Get the file: ${links}${CAN_WRITE ? ` · <button class="link" data-pick="${s.id}">I have it</button>` : ""}</div>`;
 }
 
 function renderPlaylist(p) {
@@ -288,6 +346,8 @@ function renderPlaylist(p) {
   $("result").hidden = !has; $("bar").hidden = !has;
   if (!has) return;
   if (!$("plName").dataset.touched || p.genre !== $("plName").dataset.genre) { $("plName").value = p.name; $("plName").dataset.genre = p.genre; delete $("plName").dataset.touched; }
+  for (const s of p.steps) LABEL[s.id] = `${s.artist} – ${s.title}`;
+  setTimeout(renderFiles, 0);
   $("steps").innerHTML = p.steps.map((s, i) => `
     <li class="step" data-pos="${i}">
       <div class="num">${i + 1}</div>
@@ -296,6 +356,7 @@ function renderPlaylist(p) {
         <div class="tags"><span class="tag">${s.bpm} BPM</span><span class="tag">${esc(s.key)}</span>${s.hot ? `<span class="tag known" title="${esc(s.hot_why)}">🔥 hot right now</span>` : s.known ? `<span class="tag known">crowd knows it</span>` : ""}${s.intro_bars != null ? `<span class="tag">${s.intro_bars}-bar intro</span>` : ""}</div>
         <div class="why ${i === 0 ? "first" : ""}">${i === 0 ? "Opener" : esc(s.why).replace(/^⚠ hard mix:/, '<span class="warn">⚠ hard mix:</span>')}</div>
         <div class="cues">${cueText(s.cues)}</div>
+        ${fileLine(s)}
         <button class="link" data-outside="${i}" style="margin-top:6px">${i + 1 < p.steps.length ? "Fits after this, not in your likes ▾" : "What DJs play after this, not in your likes ▾"}</button>
       </div>
       <div class="acts">${i > 0 ? `<button class="ghost" data-swap="${i}">Other options</button><button class="link" data-redo="${i}">Doesn't work after #${i}</button>` : ""}<button class="link" data-rm="${s.id}">Don't use</button></div>
@@ -309,7 +370,7 @@ async function refresh() {
 }
 async function viewPlaylist(ids) {
   if (!ids || !ids.length) { PL = null; $("result").hidden = true; $("bar").hidden = true; return; }
-  try { renderPlaylist(await api("/api/playlist/view", withMe({ids, genre: (PL || {}).genre || GENRE, shape: (PL || {}).shape || "build"}))); }
+  try { renderPlaylist(await api("/api/playlist/view", withMine({ids, genre: (PL || {}).genre || GENRE, shape: (PL || {}).shape || "build"}))); }
   catch (e) { PL = null; }
 }
 
@@ -328,7 +389,7 @@ $("changeBtn").onclick = () => { USER = ""; store.del("djnext-user"); PL = null;
 $("makeBtn").onclick = async () => {
   $("makeBtn").disabled = true; msg("makeMsg", "");
   try {
-    const p = await api("/api/playlist", withMe({genre: GENRE, length: +seg("len"), shape: seg("shape"), start_id: $("start").value || null}));
+    const p = await api("/api/playlist", withMine({genre: GENRE, length: +seg("len"), shape: seg("shape"), start_id: $("start").value || null}));
     const c = choices(); c.recent = c.recent || {};
     c.recent[p.genre] = [p.ids, ...(c.recent[p.genre] || []).filter(ids => JSON.stringify(ids) !== JSON.stringify(p.ids))].slice(0, 3);
     saveChoices(c);
@@ -340,33 +401,189 @@ $("makeBtn").onclick = async () => {
 $("plName").addEventListener("input", () => { $("plName").dataset.touched = "1"; });
 $("howBtn").onclick = () => { $("how").hidden = !$("how").hidden; };
 
-$("xmlBtn").onclick = async () => {
-  if (!PL) return;
-  $("xmlBtn").disabled = true;
+// ---------- song files and the pendrive ----------
+
+const AUDIO_RE = /\.(mp3|wav|aiff?|flac|m4a|ogg)$/i;
+const ROOT_SIGNS = [".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems", "System Volume Information"];
+function line(text, kind) { $("pdMsg").className = "pd" + (kind ? " msg " + kind : ""); $("pdMsg").innerHTML = text; }
+function labelOf(id) { return LABEL[id] || (LIKES.find(l => l.id === id) || {}).label || id; }
+function safeName(s) { return s.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "").slice(0, 120) || "song"; }
+
+function renderDrive() {
+  if (!CAN_WRITE) { $("pdLine").textContent = "Putting songs on a pendrive works in Chrome or Edge on a computer. Open this page there."; $("addBtn").disabled = $("putBtn").disabled = true; return; }
+  const name = store.get("djnext-drive-name", "");
+  const n = Object.keys(OWNED).length;
+  $("pdLine").innerHTML = (name ? `Pendrive: <b>${esc(name)}</b> · ${n} song${n === 1 ? "" : "s"} from djnext on it · <button class="link" id="driveBtn">Choose another</button>`
+            : `No pendrive chosen yet. <button class="link" id="driveBtn">Choose your pendrive</button>`);
+  $("fromBox").hidden = n < 3;
+  $("ownedN").textContent = n ? `(${n})` : "";
+  if (n < 3 && FROM === "pendrive") FROM = "all";
+  $("from").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.v === FROM));
+}
+
+async function chooseDrive() {
+  let h;
+  try { h = await window.showDirectoryPicker({id: "djnext-pendrive", mode: "readwrite"}); }
+  catch (e) { return null; }  // closed the window
+  let root = false;
+  for await (const [name] of h.entries()) { if (ROOT_SIGNS.includes(name)) { root = true; break; } }
+  if (!root && !confirm(`"${h.name}" looks like a folder, not a whole pendrive. Traktor finds the songs only if you choose the pendrive itself (under Locations in the sidebar of that window).\n\nIs "${h.name}" your pendrive?`)) return null;
+  DRIVE = h;
+  await idb.set("drive", h);
+  store.set("djnext-drive-name", h.name);
+  await loadManifest();
+  return h;
+}
+
+async function driveReady(ask) {
+  if (!DRIVE) DRIVE = (await idb.get("drive")) || null;
+  if (!DRIVE) return ask ? chooseDrive() : null;
+  let p = await DRIVE.queryPermission({mode: "readwrite"});
+  if (p !== "granted" && ask) p = await DRIVE.requestPermission({mode: "readwrite"});
+  return p === "granted" ? DRIVE : null;
+}
+
+async function loadManifest() {
+  MAN = {version: 1, tracks: {}};
   try {
-    const r = await fetch("/api/xml", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(withMe({ids: PL.ids, genre: PL.genre, shape: PL.shape, name: $("plName").value}))});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Couldn't make the file.");
-    const blob = await r.blob();
-    const name = (r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = name ? name[1] : "djnext.xml";
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    $("how").hidden = false;
-  } catch (e) { msg("makeMsg", e.message, "err"); }
-  $("xmlBtn").disabled = false;
+    const dj = await DRIVE.getDirectoryHandle("djnext");
+    MAN = JSON.parse(await (await (await dj.getFileHandle("djnext.json")).getFile()).text());
+    MAN.tracks = MAN.tracks || {};
+    const there = new Set();
+    for await (const [n] of (await dj.getDirectoryHandle("Tracks")).entries()) there.add("Tracks/" + n);
+    for (const [id, t] of Object.entries(MAN.tracks)) if (!there.has(t.file)) delete MAN.tracks[id];  // deleted from the pendrive
+  } catch (e) { /* no djnext folder yet */ }
+  OWNED = Object.fromEntries(Object.entries(MAN.tracks).filter(([, t]) => t.an).map(([id, t]) => [id, {file: t.file, size: t.size, an: t.an}]));
+  store.set("djnext-owned", OWNED);
+  renderDrive();
+}
+
+async function writeFile(dir, name, data) {
+  const w = await (await dir.getFileHandle(name, {create: true})).createWritable();
+  if (data instanceof Blob) await data.stream().pipeTo(w);  // closes w when done
+  else { await w.write(data); await w.close(); }
+}
+
+async function freeName(dir, name, mine) {
+  if (mine && mine.file === "Tracks/" + name) return name;  // the same song again: replace it
+  const dot = name.lastIndexOf(".");
+  for (let i = 1; i < 100; i++) {
+    const n = i === 1 ? name : `${name.slice(0, dot)} (${i})${name.slice(dot)}`;
+    try { await dir.getFileHandle(n); } catch (e) { return n; }
+  }
+  return `${Date.now()}${name.slice(dot)}`;
+}
+
+async function addFiles(list) {
+  const fresh = [...list].filter(f => AUDIO_RE.test(f.name));
+  if (!fresh.length) { line("Those aren't song files (MP3, WAV, AIFF, FLAC, M4A or OGG).", "err"); return; }
+  try {
+    const d = await api("/api/match", withMe({names: fresh.map(f => f.name)}));
+    LIKES = d.likes;
+    for (const l of LIKES) LABEL[l.id] = LABEL[l.id] || l.label;
+    for (const f of fresh) { const id = d.matches[f.name]; if (id) FILES[id] = f; else if (!LOOSE.some(x => x.name === f.name)) LOOSE.push(f); }
+  } catch (e) { line(e.message, "err"); return; }
+  renderFiles();
+  if (PL) renderPlaylist(PL);
+}
+
+function renderFiles() {
+  const ids = Object.keys(FILES);
+  $("filesCard").hidden = !ids.length && !LOOSE.length;
+  const inPl = PL ? ids.filter(id => PL.ids.includes(id)).length : 0;
+  $("filesLine").innerHTML = ids.length ? `📄 <b>${ids.length}</b> song file${ids.length > 1 ? "s" : ""} ready for the pendrive` + (PL ? ` (${inPl} in this playlist${ids.length > inPl ? `, ${ids.length - inPl} other liked song${ids.length - inPl > 1 ? "s" : ""}` : ""})` : "") + `. Press <b>Put on pendrive</b>.` : "";
+  const opts = LIKES.map(l => `<option value="${l.id}">${esc(l.label)}</option>`).join("");
+  $("loose").innerHTML = LOOSE.length ? `<div class="sub" style="margin-top:${ids.length ? 10 : 0}px">djnext couldn't tell which of your likes these are:</div>` +
+    LOOSE.map((f, i) => `<div class="prow"><span>${esc(f.name)}</span><select data-loose="${i}"><option value="">Which song is it?</option>${opts}<option value="-">None of my likes: leave it out</option></select></div>`).join("") : "";
+}
+
+async function putOnPendrive() {
+  if (!PL) return;
+  const drive = await driveReady(true);
+  if (!drive) { renderDrive(); return; }
+  $("putBtn").disabled = $("addBtn").disabled = true;
+  const failed = [];
+  try {
+    if (!MAN) await loadManifest();
+    const dj = await drive.getDirectoryHandle("djnext", {create: true});
+    const tracks = await dj.getDirectoryHandle("Tracks", {create: true});
+    const lists = await dj.getDirectoryHandle("Playlists", {create: true});
+    const todo = Object.entries(FILES).sort((a, b) => PL.ids.includes(b[0]) - PL.ids.includes(a[0]));
+    let i = 0;
+    for (const [id, file] of todo) {
+      i++;
+      const label = labelOf(id);
+      try {
+        line(`Listening to song ${i} of ${todo.length}: ${esc(label)}…`);
+        const r = await fetch(`/api/file?user=${encodeURIComponent(USER)}&sid=${encodeURIComponent(id)}&name=${encodeURIComponent(file.name)}`, {method: "POST", body: file});
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || `Something went wrong (${r.status})`);
+        line(`Copying song ${i} of ${todo.length} to ${esc(drive.name)}: ${esc(label)}…`);
+        const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+        const name = await freeName(tracks, safeName(label.replace(" – ", " - ")) + ext, MAN.tracks[id]);
+        await writeFile(tracks, name, file);
+        MAN.tracks[id] = {file: "Tracks/" + name, size: file.size, an: d.an, added: new Date().toISOString(), from: file.name, label};
+        await writeFile(dj, "djnext.json", JSON.stringify(MAN));
+        OWNED[id] = {file: "Tracks/" + name, size: file.size, an: d.an};
+        store.set("djnext-owned", OWNED);
+        delete FILES[id];
+      } catch (e) { failed.push(`${label}: ${e.message}`); }
+    }
+    const paths = {};
+    for (const id of PL.ids) if (MAN.tracks[id] && OWNED[id]) paths[id] = {path: "djnext/" + MAN.tracks[id].file, size: MAN.tracks[id].size};
+    renderFiles();
+    if (!Object.keys(paths).length) { line("None of this playlist's songs are on the pendrive yet. Get the files first (links under each song), then add them." + (failed.length ? " " + esc(failed.join(" · ")) : ""), "warn"); return; }
+    line("Writing the Traktor playlist…");
+    const d = await api("/api/traktor", withMine({ids: PL.ids, genre: PL.genre, shape: PL.shape, name: $("plName").value, volume: drive.name, paths}));
+    await writeFile(lists, d.file, d.nml);
+    const left = d.left_out.length;
+    line(`✓ <b>${esc(d.file.replace(/\.nml$/, ""))}</b> is on ${esc(drive.name)} with ${d.count} of ${PL.ids.length} songs.` +
+         (left ? ` ${left} ${left > 1 ? "aren't" : "isn't"} on the pendrive yet, so ${left > 1 ? "they're" : "it's"} left out.` : "") +
+         (failed.length ? ` Couldn't add: ${esc(failed.join(" · "))}` : "") + ` In Traktor: right-click Playlists → Import Playlist → ${esc(drive.name)} → djnext → Playlists.`, failed.length || left ? "warn" : "ok");
+    await viewPlaylist(PL.ids);  // hot cues from your own files now
+  } catch (e) {
+    line(`Couldn't write to the pendrive: ${esc(e.message)}. Is it still plugged in?`, "err");
+  } finally {
+    $("putBtn").disabled = $("addBtn").disabled = false;
+    renderDrive();
+  }
+}
+
+$("addBtn").onclick = () => $("pickMany").click();
+$("pickMany").onchange = async (e) => { await addFiles(e.target.files); e.target.value = ""; };
+$("pickOne").onchange = (e) => {
+  const f = e.target.files[0], id = e.target.dataset.for;
+  if (f && id) { FILES[id] = f; renderFiles(); if (PL) renderPlaylist(PL); }
+  e.target.value = "";
 };
+$("putBtn").onclick = putOnPendrive;
+$("from").addEventListener("click", async (e) => {
+  if (e.target.tagName !== "BUTTON") return;
+  FROM = e.target.dataset.v; store.set("djnext-from", FROM);
+  renderDrive(); await refresh();
+});
+let dragDepth = 0;
+document.addEventListener("dragenter", (e) => { if (USER && CAN_WRITE && e.dataTransfer.types.includes("Files")) { dragDepth++; $("dropHint").hidden = false; } });
+document.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("dropHint").hidden = true; } });
+document.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
+document.addEventListener("drop", async (e) => {
+  if (!e.dataTransfer.files.length) return;
+  e.preventDefault(); dragDepth = 0; $("dropHint").hidden = true;
+  if (USER && CAN_WRITE) await addFiles(e.dataTransfer.files);
+});
 
 document.addEventListener("click", async (e) => {
   const t = e.target;
   const chip = t.closest("[data-genre]");
   if (chip) { GENRE = chip.dataset.genre; store.set("djnext-genre", GENRE); renderGenres(); return; }
+  if (t.id === "driveBtn") { await chooseDrive(); if (PL) renderPlaylist(PL); return; }
+  if (t.dataset.pick) { $("pickOne").dataset.for = t.dataset.pick; $("pickOne").click(); return; }
+  if (t.dataset.unfile) { delete FILES[t.dataset.unfile]; renderFiles(); renderPlaylist(PL); return; }
   try {
     if (t.dataset.swap) {
       const li = t.closest("li"); const open = li.querySelector(".opts:not(.outside)");
       if (open) { open.remove(); return; }
-      const d = await api("/api/playlist/options", withMe({ids: PL.ids, position: +t.dataset.swap, genre: PL.genre, shape: PL.shape}));
+      const d = await api("/api/playlist/options", withMine({ids: PL.ids, position: +t.dataset.swap, genre: PL.genre, shape: PL.shape}));
       const box = document.createElement("div"); box.className = "opts";
       box.innerHTML = d.options.length ? d.options.map(o => `<div class="opt"><div><div><span class="title">${esc(o.title)}</span> <span class="artist">· ${esc(o.artist)}</span></div><div class="why">${esc(o.why)}</div></div><button class="ghost" data-use="${o.id}" data-at="${t.dataset.swap}">Use this</button></div>`).join("")
         : `<div class="sub">Nothing else mixes well here.</div>`;
@@ -382,11 +599,11 @@ document.addEventListener("click", async (e) => {
       li.appendChild(box);
     } else if (t.dataset.use) {
       const ids = PL.ids.slice(); ids[+t.dataset.at] = t.dataset.use;
-      renderPlaylist(await api("/api/playlist/replace", withMe({ids: PL.ids, position: +t.dataset.at, track_id: t.dataset.use, genre: PL.genre, shape: PL.shape})));
+      renderPlaylist(await api("/api/playlist/replace", withMine({ids: PL.ids, position: +t.dataset.at, track_id: t.dataset.use, genre: PL.genre, shape: PL.shape})));
     } else if (t.dataset.redo) {
       const pos = +t.dataset.redo;
       const c = choices(); c.blocked = (c.blocked || []).concat([[PL.ids[pos - 1], PL.ids[pos]]]); saveChoices(c);
-      renderPlaylist(await api("/api/playlist/rebuild_from", withMe({ids: PL.ids, position: pos, genre: PL.genre, shape: PL.shape})));
+      renderPlaylist(await api("/api/playlist/rebuild_from", withMine({ids: PL.ids, position: pos, genre: PL.genre, shape: PL.shape})));
     } else if (t.dataset.rm) {
       const c = choices(); c.removed = Array.from(new Set((c.removed || []).concat([t.dataset.rm]))); saveChoices(c);
       if (PL && PL.ids.includes(t.dataset.rm)) await viewPlaylist(PL.ids.filter(i => i !== t.dataset.rm));
@@ -399,6 +616,14 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
+  if (e.target.dataset.loose !== undefined) {
+    const i = +e.target.dataset.loose, v = e.target.value, f = LOOSE[i];
+    if (!v || !f) return;
+    LOOSE.splice(i, 1);
+    if (v !== "-") FILES[v] = f;
+    renderFiles(); if (PL) renderPlaylist(PL);
+    return;
+  }
   const id = e.target.dataset.move;
   if (!id) return;
   const c = choices(); c.genres = c.genres || {}; c.genres[id] = e.target.value; saveChoices(c);
@@ -408,6 +633,13 @@ document.addEventListener("change", async (e) => {
 (async () => {
   const skill = choices().skill || "beginner";
   $("skill").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.v === skill));
+  if (CAN_WRITE) {  // the pendrive from last time, if Chrome still lets this page use it without asking
+    try {
+      DRIVE = (await idb.get("drive")) || null;
+      if (DRIVE && (await DRIVE.queryPermission({mode: "readwrite"})) === "granted") await loadManifest();
+    } catch (e) { DRIVE = null; }
+  }
+  renderDrive();
   await refresh();
   const last = USER && store.get("djnext-playlist:" + USER, null);
   if (last && S && S.pool) { PL = {ids: last.ids, genre: last.genre, shape: last.shape}; await viewPlaylist(last.ids); }

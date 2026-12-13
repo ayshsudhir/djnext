@@ -2,10 +2,13 @@
 
 Nothing about a visitor is kept on the server except their public likes list. Their own choices (tracks they
 don't want, tracks they moved to another genre list, transitions that didn't work, their last few playlists)
-live in their browser and come with every request as `Choices`.
+live in their browser and come with every request as `Choices`. So do the songs on their pendrive: which ones
+(`only`, when playlists should use just those) and what djnext heard in each file (`files`), so tempo, phrases
+and hot cues follow the version they actually play (often a longer "extended mix" than the SoundCloud upload).
 """
 from __future__ import annotations
 
+import dataclasses
 import random
 import threading
 import time
@@ -13,15 +16,17 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..config import Config
-from ..core import genres, picker
+from ..core import genres, names, picker
 from ..core.energy import assign_all
 from ..core.models import Track
 from ..core.popularity import hotness
 from ..ingest import listen, mixesdb
 from ..ingest.analyse import structure_from
+from . import sc
 from .store import Store
 
 RECENT_KEEP = 3
+MAX_FILES = 3000
 TRACK_REST = (1.5, 1.0, 0.5)
 PAIR_REST = (2.5, 1.5, 0.8)
 
@@ -33,11 +38,17 @@ class Choices:
     blocked: List[Tuple[str, str]] = field(default_factory=list)
     recent: Dict[str, List[List[str]]] = field(default_factory=dict)  # genre -> last playlists (ids)
     skill: str = "beginner"
+    only: List[str] = field(default_factory=list)  # use just these tracks (the ones on the pendrive), if any
+    files: Dict[str, dict] = field(default_factory=dict)  # track id -> what djnext heard in the visitor's file
 
     @classmethod
     def of(cls, d: Optional[dict]) -> "Choices":
         d = d or {}
-        return cls(removed=[str(x) for x in d.get("removed") or []][:2000],
+        files = d.get("files") if isinstance(d.get("files"), dict) else {}
+        return cls(only=[str(x) for x in d.get("only") or []][:MAX_FILES],
+                   files={str(k): v for k, v in list(files.items())[:MAX_FILES]
+                          if isinstance(v, dict) and v.get("bpm") and v.get("phrases")},
+                   removed=[str(x) for x in d.get("removed") or []][:2000],
                    genres={str(k): v for k, v in (d.get("genres") or {}).items() if v in genres.NAMES},
                    blocked=[(str(a), str(b)) for a, b in (d.get("blocked") or [])][:2000],
                    recent={g: [[str(i) for i in ids][:40] for ids in (v or [])][:RECENT_KEEP]
@@ -56,6 +67,8 @@ class Library:
     heard: Dict[str, Dict[str, float]]
     version: int
     built_at: float = 0.0
+    links: Dict[str, List[dict]] = field(default_factory=dict)  # where to get each track as a file
+    likes: List[Tuple[str, str, str]] = field(default_factory=list)  # every like: (id, artist, title) as shown
 
 
 class Engine:
@@ -133,13 +146,50 @@ class Engine:
         counts["dj_checked"] = dj_checked
         counts["dj_found"] = sum(1 for t in tracks if dj.plays.get(t.id))
         styles = {t.id: listen.styles_of(heard[t.id]) for t in tracks}
-        return Library(key, tracks, counts, ev, cats, {k: v for k, v in styles.items() if v}, version, time.time())
+        shown, links = [], {}
+        for x in likes:
+            info = infos[x["id"]]
+            artist, title = names.display(Track(id=x["id"], title=info.get("title") or x.get("title", ""),
+                                                artist=info.get("artist", "")))
+            shown.append((x["id"], artist, title))
+            n = names.parse(artist, title)
+            links[x["id"]] = sc.links(info, n.main_artist or artist, n.title_text or title)
+        return Library(key, tracks, counts, ev, cats, {k: v for k, v in styles.items() if v}, version, time.time(),
+                       links, shown)
 
     # ---------- per request ----------
 
+    @staticmethod
+    def tracks(lib: Library, ch: Choices) -> List[Track]:
+        """The likes as this visitor has them: a track whose file they have takes its tempo, key and phrases
+        from that file."""
+        if not ch.files:
+            return lib.tracks
+        out = []
+        for t in lib.tracks:
+            an = ch.files.get(t.id)
+            st = None
+            if an:
+                try:
+                    st = structure_from(an)
+                except (KeyError, TypeError, ValueError):
+                    st = None
+            if st is None:
+                out.append(t)
+                continue
+            mine = dataclasses.replace(t, bpm=float(an["bpm"]), key=an.get("key") or t.key,
+                                       duration=float(an.get("duration") or t.duration))
+            mine.structure = st
+            out.append(mine)
+        return out
+
     def view(self, lib: Library, ch: Choices):
         """(pool, pool counts, genre verdicts, evidence with this visitor's blocked pairs)"""
-        pool, counts = picker.pool(lib.tracks, ch.removed)
+        tracks = self.tracks(lib, ch)
+        if ch.only:
+            only = set(ch.only)
+            tracks = [t for t in tracks if t.id in only]
+        pool, counts = picker.pool(tracks, ch.removed)
         verdicts = genres.sort_likes(pool, lib.cats, ch.genres, lib.heard)
         ev = lib.base
         if ch.blocked:
@@ -176,7 +226,7 @@ class Engine:
 
     def restep(self, lib: Library, ch: Choices, ids: Sequence[str], shape: str) -> picker.Playlist:
         _, _, _, ev = self.view(lib, ch)
-        by_id = {t.id: t for t in lib.tracks}
+        by_id = {t.id: t for t in self.tracks(lib, ch)}
         tracks = [by_id[i] for i in ids if i in by_id]
         if not tracks:
             raise ValueError("That playlist's tracks aren't in your likes any more. Make a new one.")
@@ -190,7 +240,7 @@ class Engine:
     def options(self, lib: Library, ch: Choices, ids: Sequence[str], position: int, genre: str):
         pool, _, verdicts, ev = self.view(lib, ch)
         gp = self.genre_pool(pool, verdicts, genre)
-        by_id = {t.id: t for t in lib.tracks}
+        by_id = {t.id: t for t in self.tracks(lib, ch)}
         if not 0 < position < len(ids) or ids[position - 1] not in by_id:
             raise ValueError("Pick a track after the first one.")
         prev = by_id[ids[position - 1]]
@@ -206,7 +256,7 @@ class Engine:
         ch.blocked = list(ch.blocked) + [(ids[position - 1], ids[position])]
         pool, _, verdicts, ev = self.view(lib, ch)
         gp = self.genre_pool(pool, verdicts, genre)
-        by_id = {t.id: t for t in lib.tracks}
+        by_id = {t.id: t for t in self.tracks(lib, ch)}
         keep = [by_id[i] for i in ids[:position] if i in by_id]
         if not keep:
             raise ValueError("Make a new playlist.")
