@@ -4,17 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "djnext"
-version = "0.5.0"
-description = "Picks the next track from your SoundCloud likes so the dance floor never stops, and sends the playlist to rekordbox with hot cues."
+version = "0.6.0"
+description = "Picks the next track from your SoundCloud likes so the dance floor never stops, and puts the playlist on a pendrive for Traktor with hot cues."
 requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = [
     "typer>=0.9",
-    "rich>=13",
-    "pyyaml>=6",
-    "pyrekordbox>=0.4.4,<0.5",   # rekordbox's library; 0.5 renamed modules djnext uses, so stay on the tested 0.4.x
-    "yt-dlp",             # read your SoundCloud likes/playlists (track lists only)
-    "fastapi>=0.100",     # local web page
+    "yt-dlp",             # SoundCloud likes and track details; each track streamed once to listen to it
+    "fastapi>=0.100",     # the web page
     "uvicorn>=0.23",
     "numpy",
     "essentia>=2.1b6.dev1110",   # listens to each liked track once (audio deleted straight after)
@@ -24,7 +21,6 @@ dependencies = [
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]
 dev = ["pytest>=7", "httpx"]
-mac = ["pywebview>=5"]   # own window for the Mac app (packaging/mac/build_app.sh)
 
 [project.scripts]
 djnext = "djnext.cli:app"
@@ -33,7 +29,7 @@ djnext = "djnext.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-djnext = ["web/static/*", "site/static/*"]
+djnext = ["site/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

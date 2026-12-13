@@ -73,7 +73,7 @@ def safe_path(path: str) -> bool:
 def playlist_nml(name: str, tracks: Sequence[Track], files: Dict[str, SongFile], cues: Sequence,
                  volume: str) -> str:
     """tracks: in playlist order, each with a file in `files` (by track id). cues: CuePlan-like objects
-    (content_id, slot, seconds, comment) from export.rekordbox_cues.plan_cues."""
+    (content_id, slot, seconds, comment) from export.cues.plan_cues."""
     now = datetime.now()
     date = f"{now.year}/{now.month}/{now.day}"
     secs = now.hour * 3600 + now.minute * 60 + now.second

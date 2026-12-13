@@ -7,7 +7,7 @@ import pytest
 from conftest import LIKED
 
 from djnext.export import traktor_nml
-from djnext.export.rekordbox_cues import CuePlan
+from djnext.export.cues import CuePlan
 from djnext.ingest import analyse
 from djnext.site import files as song_files
 from djnext.site import sc
@@ -403,3 +403,10 @@ def test_song_files_are_matched_heard_and_shared(client, monkeypatch):
     assert client.post(f"/api/file?user=me&sid=999&name=a.mp3", content=b"x" * 60_000).status_code == 400
     assert client.post(f"/api/file?user=me&sid={sid}&name=a.exe", content=b"x" * 60_000).status_code == 400
     assert client.post(f"/api/file?user=me&sid={sid}&name=a.mp3", content=b"x" * 10).status_code == 400
+
+
+def test_likes_listing_entries():
+    e = sc._entry_track({"url": "https://soundcloud.com/waxmotif/age-of-love-remix", "id": 123, "title": "Age"})
+    assert e == {"id": "123", "title": "Age", "artist": "", "url": "https://soundcloud.com/waxmotif/age-of-love-remix"}
+    assert sc._entry_track({"url": "https://api.soundcloud.com/tracks/456"})["id"] == "456"
+    assert sc._entry_track({"url": "https://soundcloud.com/u/sets/my-list", "id": 9}) is None  # a liked playlist

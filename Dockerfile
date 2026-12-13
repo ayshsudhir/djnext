@@ -1,4 +1,4 @@
-# The djnext website, as it runs on Hugging Face Spaces (free CPU). Local test:
+# The djnext website as a container (e.g. for Hugging Face Spaces, where Docker Spaces need a PRO plan). Local test:
 #   docker build -t djnext . && docker run -p 7860:7860 djnext
 FROM python:3.11-slim
 

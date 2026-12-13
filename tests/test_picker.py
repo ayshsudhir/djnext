@@ -1,7 +1,14 @@
-from conftest import LIKED, fake_library
+from types import SimpleNamespace
+
+from conftest import LIKED, NOT_LIKED
 
 from djnext.core import names, picker
 from djnext.core.camelot import key_steps
+
+
+def fake_library():
+    """The liked tracks plus one that isn't liked, and the likes list."""
+    return SimpleNamespace(tracks={t.id: t for t in LIKED + [NOT_LIKED]}, playlists={"sc:likes": [t.id for t in LIKED]})
 
 
 def _pool():
@@ -100,11 +107,10 @@ def test_options_never_repeat_the_artist_before():
 
 
 def test_your_own_past_sets_are_not_a_factor():
-    """Only pro DJ sets and the music count: the user's own rekordbox history must not change a pick."""
+    """Only pro DJ sets and the music count: the user's own play history must not change a pick."""
     import inspect
 
     assert "history" not in inspect.signature(picker.Evidence.build).parameters
-    assert not hasattr(fake_library(), "history")
 
 
 def test_a_different_playlist_every_time():

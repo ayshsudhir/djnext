@@ -1,7 +1,6 @@
 """A small fake library: groovy techno SoundCloud likes with phrase analysis, plus tracks that must never be picked."""
 from djnext.core.models import Track
 from djnext.core.structure import TrackStructure
-from djnext.ingest.rekordbox_xml import Library
 
 # High-mood phrases (start beat, kind): 1 Intro, 2 Build, 3 Breakdown, 5 Drop, 6 Outro
 LONG_INTRO = [(1, 1), (129, 5), (257, 3), (321, 5), (449, 6)]  # 32-bar intro
@@ -38,17 +37,3 @@ LIKED = [
     sc_track(14, "Max Styler", "Freaky 1 (Extended Mix)", 129, "9A"),  # second upload of a song
 ]
 NOT_LIKED = sc_track(20, "Max Styler", "Not Liked But Perfect", 128, "9A")
-
-
-def fake_library() -> Library:
-    tracks = {t.id: t for t in LIKED + [NOT_LIKED]}
-    for t in tracks.values():
-        t.structure = structure(t.bpm, LONG_INTRO if t.id != "7" else SHORT_INTRO)
-    lib = Library(tracks=tracks)
-    lib.playlists["sc:likes"] = [t.id for t in LIKED]
-    return lib
-
-
-def soundcloud_data() -> dict:
-    return {"user": "me", "synced_at": "2026-11-23T10:00:00",
-            "likes": [{"id": str(1000 + t_id), "title": "x", "url": ""} for t_id in range(1, 15)], "playlists": {}}

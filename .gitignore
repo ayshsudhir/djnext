@@ -11,5 +11,4 @@ data/*
 .DS_Store
 build/
 dist/
-!packaging/mac/icon.png
 !docs/images/*.png

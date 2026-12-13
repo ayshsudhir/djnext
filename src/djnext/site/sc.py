@@ -10,10 +10,9 @@ from datetime import datetime
 from typing import Dict, Iterable, List, Optional
 from urllib.parse import quote, urlparse
 
-from ..ingest.soundcloud import _entry_track
-
 MAX_LIKES = 500  # newest first; plenty for a few hours of sets, and keeps one visitor from filling the queue
 _USER_RE = re.compile(r"^[a-z0-9_-]{2,64}$", re.IGNORECASE)
+_TRACK_ID_RE = re.compile(r"/tracks/(\d+)")
 
 
 class Protected(Exception):
@@ -27,6 +26,30 @@ def user_from_link(raw: str) -> Optional[str]:
         s = s.split("soundcloud.com/", 1)[1]
     s = s.split("?")[0].split("#")[0].strip("/").split("/")[0]
     return s if _USER_RE.match(s) else None
+
+
+def _entry_id(entry: dict) -> Optional[str]:
+    url = entry.get("url") or ""
+    if "/sets/" in url or "/playlists/" in url:
+        return None  # a liked playlist, not a track
+    m = _TRACK_ID_RE.search(url)
+    if m:
+        return m.group(1)
+    eid = entry.get("id")
+    return str(eid) if eid is not None and str(eid).isdigit() else None
+
+
+def _entry_track(entry: dict) -> Optional[dict]:
+    """One entry of a likes listing -> {id, title, artist, url}; None for a liked playlist."""
+    tid = _entry_id(entry)
+    if tid is None:
+        return None
+    return {
+        "id": tid,
+        "title": entry.get("title") or "",
+        "artist": entry.get("uploader") or entry.get("artist") or "",
+        "url": entry.get("webpage_url") or entry.get("url") or "",
+    }
 
 
 def _ydl(**extra):

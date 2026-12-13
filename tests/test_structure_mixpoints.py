@@ -76,7 +76,7 @@ def test_echo_out_timing_and_no_structure():
 
 
 def test_cue_plan_for_a_set():
-    from djnext.export.rekordbox_cues import SLOT_KIND, plan_cues
+    from djnext.export.cues import plan_cues
 
     a = T("a", 128, "8A", 6, make(128, STD, 448))
     b = T("b", 128, "9A", 6, make(128, STD, 448))
@@ -87,7 +87,6 @@ def test_cue_plan_for_a_set():
     assert abs(by[("a", "G")].seconds - a.structure.outro.start_s) < 1e-6  # start B on A's outro
     assert by[("b", "F")].seconds == b.structure.first_peak().start_s  # B's drop
     assert all(q.comment.startswith("djnext") for q in cues)
-    assert SLOT_KIND["D"] == 5  # rekordbox skips kind 4
 
 
 def test_beginner_blends_are_short():

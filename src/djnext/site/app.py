@@ -29,7 +29,7 @@ from .. import __version__
 from ..core import genres, names, picker
 from ..core.structure import fmt
 from ..export import traktor_nml
-from ..export.rekordbox_cues import plan_cues
+from ..export.cues import plan_cues
 from . import files as song_files
 from . import sc
 from .engine import Choices, Engine, Library
